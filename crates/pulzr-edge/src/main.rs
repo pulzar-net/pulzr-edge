@@ -284,8 +284,10 @@ async fn run_ip(_cfg: Config) -> Result<()> {
 /// device, fenced to the config's `[ip] lan` as the daemon's are, for the
 /// gateway console's MCP tools and an author trying a codec's requests by
 /// hand. The params come on stdin (they may carry a device's password); the
-/// answer is one JSON line: `{"status": "ok", ...}` with what the request
-/// answered, or `{"status": "refused" | "failed", "reason", "error"}`.
+/// answer is one JSON line: `{"ok": true, "answer": {...}}` with what the
+/// request answered (an HTTP request's `status`, `headers` and `body` or
+/// `body_b64`; a TCP or UDP one's `b64`), or `{"ok": false, "status":
+/// "refused" | "failed", "reason", "error"}`.
 #[cfg(feature = "ip")]
 async fn ip_request(cfg: Config, op: &str) -> Result<()> {
     let Some(ip) = cfg.ip.clone() else {
@@ -296,13 +298,9 @@ async fn ip_request(cfg: Config, op: &str) -> Result<()> {
     let params: serde_json::Value =
         serde_json::from_str(&input).context("the params on stdin are JSON")?;
     let out = match pulzr_edge::ip::request(&ip, op, &params).await {
-        Ok(answer) => {
-            let mut m = answer.unwrap_or_default();
-            m.insert("status".into(), "ok".into());
-            serde_json::Value::Object(m)
-        }
+        Ok(answer) => serde_json::json!({"ok": true, "answer": answer.unwrap_or_default()}),
         Err((status, reason, error)) => {
-            serde_json::json!({"status": status, "reason": reason, "error": error})
+            serde_json::json!({"ok": false, "status": status, "reason": reason, "error": error})
         }
     };
     println!("{out}");
