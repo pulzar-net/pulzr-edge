@@ -65,9 +65,20 @@ pub fn set_login(o: &mut MqttOptions, b: &Broker) -> Result<()> {
     Ok(())
 }
 
+/// The largest packet taken from the broker: its own limit (EMQX's
+/// `max_packet_size`), so whatever the platform can publish arrives and its
+/// module answers it, an oversized request with an error. rumqttc's own 10 KiB
+/// default dropped the connection on a larger command (an `ip.http` with a
+/// camera's whole configuration), and with a persistent session the broker
+/// redelivered it on every reconnect: the module never answered anything again.
+/// Advertised in CONNECT too, so the broker discards anything larger rather
+/// than sending it.
+pub const MAX_PACKET: u32 = 1024 * 1024;
+
 pub fn options(b: &Broker, client_id: &str) -> Result<MqttOptions> {
     let mut o = MqttOptions::new(client_id, &b.host, b.port);
     o.set_keep_alive(Duration::from_secs(b.keep_alive_secs));
+    o.set_max_packet_size(Some(MAX_PACKET));
     o.set_clean_start(false);
     o.set_session_expiry_interval(Some(3600));
     set_login(&mut o, b)?;
@@ -199,6 +210,7 @@ mod tests {
         std::fs::write(&file, "s3cret\n").unwrap();
         let b = broker(&file);
         let mut o = options(&b, "edge-aabbccddeeff0011").unwrap();
+        assert_eq!(o.max_packet_size(), Some(MAX_PACKET));
         let login = |o: &MqttOptions| {
             let l = o.credentials().unwrap();
             (l.username, l.password)

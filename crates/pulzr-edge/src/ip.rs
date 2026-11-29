@@ -591,6 +591,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_over_64_kib_is_refused() {
+        let e = request(
+            &cfg(),
+            "ip.http",
+            &json!({"address": "127.0.0.1", "method": "POST", "path": "/",
+                    "body": "x".repeat(65_537)}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!((e.0, e.1), ("refused", "invalid"));
+    }
+
+    #[tokio::test]
     async fn refused_before_anything_is_sent() {
         for (name, p) in [
             (
