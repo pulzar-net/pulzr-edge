@@ -22,9 +22,12 @@ async fn main() -> Result<()> {
         }
         Some("--help" | "-h") | None => usage(),
         Some("radio") => return radio(args.collect()).await,
-        Some("ip") => match args.next() {
-            Some(p) => return run_ip(Config::load(std::path::Path::new(&p))?).await,
-            None => usage(),
+        Some("ip") => match (args.next(), args.next(), args.next()) {
+            (Some(cmd), Some(p), Some(op)) if cmd == "request" => {
+                return ip_request(Config::load(std::path::Path::new(&p))?, &op).await
+            }
+            (Some(p), None, None) => return run_ip(Config::load(std::path::Path::new(&p))?).await,
+            _ => usage(),
         },
         Some("ble") => match args.next() {
             Some(p) => (true, p.into()),
@@ -159,6 +162,7 @@ fn usage() -> ! {
         "usage: pulzr-edge <config.toml>                       Modbus
        pulzr-edge ble <config.toml>                   Bluetooth LE ([ble] in the config)
        pulzr-edge ip <config.toml>                    requests to LAN devices ([ip] in the config)
+       pulzr-edge ip request <config.toml> <op> < params.json  one request (ip.http, ip.tcp, ip.udp)
        pulzr-edge radio serve <radio id> <config.toml>  a radio module (docs/radio-modules.md in PulzrOS)
        pulzr-edge radio <radio id> <op> < params.json   one op, as the console API sends it"
     );
@@ -273,6 +277,40 @@ async fn run_ble(cfg: Config) -> Result<()> {
 
 #[cfg(not(feature = "ip"))]
 async fn run_ip(_cfg: Config) -> Result<()> {
+    anyhow::bail!("this pulzr-edge makes no IP requests (pulzr-edge-ip does)")
+}
+
+/// `pulzr-edge ip request <config> <op> < params.json`: one request to a LAN
+/// device, fenced to the config's `[ip] lan` as the daemon's are, for the
+/// gateway console's MCP tools and an author trying a codec's requests by
+/// hand. The params come on stdin (they may carry a device's password); the
+/// answer is one JSON line: `{"status": "ok", ...}` with what the request
+/// answered, or `{"status": "refused" | "failed", "reason", "error"}`.
+#[cfg(feature = "ip")]
+async fn ip_request(cfg: Config, op: &str) -> Result<()> {
+    let Some(ip) = cfg.ip.clone() else {
+        anyhow::bail!("no [ip] in the config");
+    };
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+    let params: serde_json::Value =
+        serde_json::from_str(&input).context("the params on stdin are JSON")?;
+    let out = match pulzr_edge::ip::request(&ip, op, &params).await {
+        Ok(answer) => {
+            let mut m = answer.unwrap_or_default();
+            m.insert("status".into(), "ok".into());
+            serde_json::Value::Object(m)
+        }
+        Err((status, reason, error)) => {
+            serde_json::json!({"status": status, "reason": reason, "error": error})
+        }
+    };
+    println!("{out}");
+    Ok(())
+}
+
+#[cfg(not(feature = "ip"))]
+async fn ip_request(_cfg: Config, _op: &str) -> Result<()> {
     anyhow::bail!("this pulzr-edge makes no IP requests (pulzr-edge-ip does)")
 }
 

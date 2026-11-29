@@ -87,7 +87,7 @@ impl IpCfg {
     }
 }
 
-type Refusal = (&'static str, &'static str, String);
+pub type Refusal = (&'static str, &'static str, String);
 
 fn invalid(detail: impl Into<String>) -> Refusal {
     ("refused", "invalid", detail.into())
@@ -179,7 +179,7 @@ fn params<T: serde::de::DeserializeOwned>(p: &Value) -> Result<T, Refusal> {
 }
 
 /// What an answer is: `Ok(None)` for `delivered`, `Ok(Some(data))` for `ok`.
-type Answer = Result<Option<Map<String, Value>>, Refusal>;
+pub type Answer = Result<Option<Map<String, Value>>, Refusal>;
 
 async fn http(subnets: &[Subnet], p: Http) -> Answer {
     let ip = allowed(subnets, &p.address)?;
