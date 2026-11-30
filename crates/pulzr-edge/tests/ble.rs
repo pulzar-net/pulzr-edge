@@ -433,6 +433,8 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    // The health check's marker: the controller is up.
+    assert!(dir.path().join("up").exists());
 
     // Found by its Eddystone service data, with its key as the id.
     send(
@@ -573,5 +575,6 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         .unwrap()
         .unwrap()
         .unwrap();
+    assert!(!dir.path().join("up").exists());
     let _ = peer.stdin.write_all(b"stop\n").await;
 }

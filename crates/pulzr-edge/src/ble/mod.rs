@@ -203,16 +203,26 @@ pub async fn run(
     router: Arc<commands::Router>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
+    // `<state_dir>/ble/up` exists while a controller is up, for the gateway's
+    // health check: a process that runs is not a radio that works (the bench
+    // Opal's RTL8761B sat EBUSY for good with pulzr-edge-ble running).
+    let up = data_dir.with_file_name("up");
+    if let Some(d) = up.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
     loop {
+        let _ = std::fs::remove_file(&up);
         let Some(host) = open(&cfg, data_dir.clone(), &mut stop).await else {
             return Ok(());
         };
         let controller = key_for(&host.address());
         tracing::info!(%controller, features = ?host.capabilities().le_feature_names(), "Bluetooth controller up");
+        let _ = std::fs::write(&up, format!("{controller}\n"));
         out.state(&controller, true, Some(now()), None);
         router.attach(host.clone(), controller.clone());
         let reason = session(&cfg, &host, &out, &router, &mut stop).await;
         router.detach();
+        let _ = std::fs::remove_file(&up);
         out.state(&controller, false, Some(now()), None);
         match reason {
             None => return Ok(()),
