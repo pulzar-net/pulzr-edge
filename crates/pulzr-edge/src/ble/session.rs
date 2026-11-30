@@ -26,7 +26,9 @@
 //! - `ble.scan` answers from what this gateway heard in the last
 //!   `timeout_ms` (it scans all the time), waiting up to `timeout_ms` for a
 //!   match when there is none yet. It needs `services` or `name`: a car park
-//!   is full of phones, none of them ours to report.
+//!   is full of phones, none of them ours to report. Nothing found is
+//!   `failed undeliverable`, not an empty list: this gateway cannot find the
+//!   device, and the round is the next executor's (a phone carried to it).
 //! - A device this gateway has not heard, cannot reach, or lost answers
 //!   `failed undeliverable`, which hands the round to the next executor.
 
@@ -172,8 +174,11 @@ pub async fn scan(router: Arc<Router>, out: Outbox, job: Job) {
             let found = router.scan(window, |data, name| {
                 matches(data, name, &services, p.name.as_deref())
             });
-            if !found.is_empty() || Instant::now() >= deadline {
+            if !found.is_empty() {
                 return Ok(found);
+            }
+            if Instant::now() >= deadline {
+                return Err(undeliverable("no such device heard by this gateway"));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

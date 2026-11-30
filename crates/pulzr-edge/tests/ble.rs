@@ -459,7 +459,7 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         json!({"services": ["fd6f"], "timeout_ms": 300}),
     );
     let a = answers(&out, key, &["scan-0002"]).await;
-    assert_eq!(a["scan-0002"]["data"]["devices"], json!([]));
+    assert_eq!(a["scan-0002"]["reason"], "undeliverable", "{a:?}");
     // A scan for everything is not a gateway's to make.
     send(&router, &out, key, "scan-0003", "ble.scan", json!({}));
     assert_eq!(
