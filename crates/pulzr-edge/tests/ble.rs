@@ -345,3 +345,233 @@ async fn bumble_publishes_beacons_and_answers_gatt() {
         .unwrap();
     let _ = peer.stdin.write_all(b"stop\n").await;
 }
+
+/// Final answers (`ok` or a failure) for these command ids, keyed by id.
+async fn answers(
+    out: &Outbox,
+    key: &str,
+    ids: &[&str],
+) -> std::collections::HashMap<String, Value> {
+    let mut got = std::collections::HashMap::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    while got.len() < ids.len() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "answers so far: {got:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for (t, b) in drain(out) {
+            if !t.ends_with(&format!("/d/{key}/cmd/res")) {
+                continue;
+            }
+            schema_check("cmdResult", &b);
+            if b["status"] != "queued" && b["status"] != "delivered" {
+                got.insert(b["id"].as_str().unwrap().to_string(), b);
+            }
+        }
+    }
+    got
+}
+
+fn send(router: &Arc<Router>, out: &Outbox, key: &str, id: &str, name: &str, params: Value) {
+    let cmd = json!({"v": 1, "id": id, "name": name, "params": params});
+    router.dispatch(
+        out,
+        &format!("pulzr/a/edge-{EUI}/d/{key}/cmd"),
+        cmd.to_string().as_bytes(),
+    );
+}
+
+/// A codec's raw intents (the `ble.gatt` executor), in the codec's own
+/// order: the notify that carries a write's answer comes after the write,
+/// and is still listening before the write is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bumble_runs_a_codec_round_on_one_connection() {
+    let Some(mut peer) = Peer::start().await else {
+        return;
+    };
+    peer.expect("advertising").await;
+    let dir = tempfile::tempdir().unwrap();
+    let out = Outbox::open(
+        &dir.path().join("outbox"),
+        &format!("edge-{EUI}"),
+        EUI,
+        1 << 20,
+    )
+    .unwrap();
+    let cfg = BleCfg {
+        enabled: true,
+        transport: format!("tcp:127.0.0.1:{}", peer.port),
+        interval_secs: 1,
+        admit: vec!["F1:22:33".into()],
+        admit_all: false,
+        min_rssi: -127,
+        active: false,
+        parsed: false,
+        commands: true,
+        random_address: true,
+    };
+    let router = Arc::new(Router::new(true));
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(ble::run(
+        cfg,
+        dir.path().join("keys"),
+        out.clone(),
+        router.clone(),
+        stop_rx,
+    ));
+    let key = "ble:f12233fffe445566";
+    // Scanning: the beacon's first up.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !drain(&out)
+        .iter()
+        .any(|(t, _)| t.ends_with(&format!("/d/{key}/up")))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never heard the beacon"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Found by its Eddystone service data, with its key as the id.
+    send(
+        &router,
+        &out,
+        key,
+        "scan-0001",
+        "ble.scan",
+        json!({"services": ["feaa"], "timeout_ms": 10000}),
+    );
+    let a = answers(&out, key, &["scan-0001"]).await;
+    let scan = &a["scan-0001"];
+    assert_eq!(scan["status"], "ok", "{scan}");
+    let dev = &scan["data"]["devices"][0];
+    assert_eq!(dev["id"], key);
+    assert!(dev["adv"]["service_data"]["feaa"].is_string(), "{dev}");
+    // Nothing that does not offer the service.
+    send(
+        &router,
+        &out,
+        key,
+        "scan-0002",
+        "ble.scan",
+        json!({"services": ["fd6f"], "timeout_ms": 300}),
+    );
+    let a = answers(&out, key, &["scan-0002"]).await;
+    assert_eq!(a["scan-0002"]["data"]["devices"], json!([]));
+    // A scan for everything is not a gateway's to make.
+    send(&router, &out, key, "scan-0003", "ble.scan", json!({}));
+    assert_eq!(
+        answers(&out, key, &["scan-0003"]).await["scan-0003"]["reason"],
+        "invalid"
+    );
+
+    // One round, back to back: read, write, then the notify for the write's answer.
+    let hello = base64::engine::general_purpose::STANDARD.encode(b"hello");
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0001",
+        "ble.read",
+        json!({"id": key, "service": "180a", "char": "2a23"}),
+    );
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0002",
+        "ble.write",
+        json!({"id": key, "service": "fea0", "char": "fea1", "b64": hello}),
+    );
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0003",
+        "ble.notify",
+        json!({"id": key, "service": "fea0", "char": "fea2", "count": 1, "timeout_ms": 10000}),
+    );
+    let a = answers(&out, key, &["gatt-0001", "gatt-0002", "gatt-0003"]).await;
+    assert_eq!(
+        a["gatt-0001"]["data"]["b64"],
+        base64::engine::general_purpose::STANDARD.encode(hex::decode("665544fffe3322f1").unwrap()),
+        "{a:?}"
+    );
+    assert_eq!(a["gatt-0002"]["status"], "ok", "{a:?}");
+    assert_eq!(
+        a["gatt-0003"]["data"]["frames_b64"],
+        json!([base64::engine::general_purpose::STANDARD.encode(b"ok:hello")]),
+        "{a:?}"
+    );
+    peer.expect("written").await;
+
+    // The next round on the same connection (one `connected`), with until_b64.
+    let again = base64::engine::general_purpose::STANDARD.encode(b"again");
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0004",
+        "ble.write",
+        json!({"id": key, "service": "fea0", "char": "fea1", "b64": again, "response": true}),
+    );
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0005",
+        "ble.notify",
+        json!({"id": key, "service": "fea0", "char": "fea2", "until_b64": base64::engine::general_purpose::STANDARD.encode(b"in")}),
+    );
+    let a = answers(&out, key, &["gatt-0004", "gatt-0005"]).await;
+    assert_eq!(
+        a["gatt-0005"]["data"]["frames_b64"],
+        json!([base64::engine::general_purpose::STANDARD.encode(b"ok:again")]),
+        "{a:?}"
+    );
+    // A notify nobody answers times out, saying how many frames it had.
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0006",
+        "ble.notify",
+        json!({"id": key, "service": "fea0", "char": "fea2", "timeout_ms": 300}),
+    );
+    let a = answers(&out, key, &["gatt-0006"]).await;
+    assert_eq!(a["gatt-0006"]["detail"], "timed out with 0 frames", "{a:?}");
+
+    send(
+        &router,
+        &out,
+        key,
+        "gatt-0007",
+        "ble.close",
+        json!({"id": key}),
+    );
+    assert_eq!(
+        answers(&out, key, &["gatt-0007"]).await["gatt-0007"]["status"],
+        "ok"
+    );
+    // A device it never heard: another executor may reach it.
+    send(
+        &router,
+        &out,
+        "ble:bc5729fffe000009",
+        "gatt-0008",
+        "ble.read",
+        json!({"service": "180a", "char": "2a23"}),
+    );
+    let a = answers(&out, "ble:bc5729fffe000009", &["gatt-0008"]).await;
+    assert_eq!(a["gatt-0008"]["reason"], "undeliverable");
+
+    let _ = stop_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let _ = peer.stdin.write_all(b"stop\n").await;
+}

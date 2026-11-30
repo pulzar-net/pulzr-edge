@@ -17,6 +17,7 @@
 //! is a cutover, not a default.
 
 pub mod commands;
+pub mod session;
 pub mod window;
 
 use std::path::PathBuf;

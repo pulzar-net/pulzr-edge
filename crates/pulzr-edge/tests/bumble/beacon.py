@@ -3,7 +3,10 @@
 Google's Bumble runs two virtual controllers on one simulated radio link:
 one is reached by the module under test over H4 on TCP, the other is this
 beacon: a KKM S7S parking sensor's advertising (Eddystone service data,
-KSensor frame) that is also connectable, with a Battery Level of 87 %.
+KSensor frame) that is also connectable, with a Battery Level of 87 %, a
+System ID, and a KKM-style config service: a write to fea1 is answered at
+once with a notification on fea2 (`ok:` and what was written), the way a
+sensor answers its handshake.
 
     python beacon.py PORT
 
@@ -37,6 +40,39 @@ async def main():
     Controller("DUT", host_source=transport.source, host_sink=transport.sink, link=link)
     controller = Controller("BEACON", link=link)
     device = Device(address=Address("F1:22:33:44:55:66"), host=Host(controller, AsyncPipeSink(controller)))
+    answer = gatt.Characteristic("fea2", gatt.Characteristic.Properties.NOTIFY, gatt.Characteristic.READABLE, b"")
+
+    def written(connection, value):
+        emit("written", hex=bytes(value).hex())
+        asyncio.get_running_loop().create_task(device.notify_subscribers(answer, b"ok:" + bytes(value)))
+
+    device.add_service(
+        gatt.Service(
+            "fea0",
+            [
+                gatt.Characteristic(
+                    "fea1",
+                    gatt.Characteristic.Properties.WRITE_WITHOUT_RESPONSE | gatt.Characteristic.Properties.WRITE,
+                    gatt.Characteristic.WRITEABLE,
+                    gatt.CharacteristicValue(write=written),
+                ),
+                answer,
+            ],
+        )
+    )
+    device.add_service(
+        gatt.Service(
+            "180a",
+            [
+                gatt.Characteristic(
+                    "2a23",
+                    gatt.Characteristic.Properties.READ,
+                    gatt.Characteristic.READABLE,
+                    bytes.fromhex("665544fffe3322f1"),
+                )
+            ],
+        )
+    )
     device.add_service(
         gatt.Service(
             gatt.GATT_BATTERY_SERVICE,

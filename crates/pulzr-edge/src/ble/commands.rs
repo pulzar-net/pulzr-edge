@@ -11,10 +11,14 @@
 //! A device this gateway has not heard (in the last few thousand) answers
 //! `failed undeliverable`: another gateway may reach it. One GATT operation
 //! runs at a time; scanning goes on meanwhile.
+//!
+//! A codec's raw intents (`ble.scan`, `ble.write`, `ble.read`, `ble.notify`,
+//! `ble.close`), which hold a connection across intents, are
+//! [`super::session`]'s.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use bluetooth_adv::Uuid;
@@ -24,6 +28,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::key_for;
+use super::session::{self, Job};
 use crate::outbox::{now, Outbox};
 
 /// Devices remembered for GATT intents.
@@ -36,12 +41,25 @@ struct Attached {
     controller: String,
 }
 
+/// The latest a device sent, for its GATT intents and `ble.scan`.
+struct Seen {
+    address: Address,
+    connectable: bool,
+    rssi: i8,
+    data: Vec<u8>,
+    at: Instant,
+}
+
 /// Answers the `ble:` keys' intents.
 pub struct Router {
     enabled: bool,
     attached: Mutex<Option<Attached>>,
-    seen: Mutex<(HashMap<String, Address>, VecDeque<String>)>,
+    seen: Mutex<HashMap<String, Seen>>,
     gatt: tokio::sync::Mutex<()>,
+    /// One connection attempt at a time (the controller takes one).
+    pub(super) connecting: tokio::sync::Mutex<()>,
+    /// The workers holding devices' connections for their intents.
+    pub(super) sessions: Mutex<HashMap<String, tokio::sync::mpsc::Sender<Job>>>,
 }
 
 #[derive(Deserialize)]
@@ -100,8 +118,10 @@ impl Router {
         Router {
             enabled,
             attached: Mutex::new(None),
-            seen: Mutex::new((HashMap::new(), VecDeque::new())),
+            seen: Mutex::new(HashMap::new()),
             gatt: tokio::sync::Mutex::new(()),
+            connecting: tokio::sync::Mutex::new(()),
+            sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -115,21 +135,68 @@ impl Router {
         self.attached.lock().unwrap().take();
     }
 
-    /// Remembers where a device was heard, for its GATT intents.
+    /// Remembers where and what a device was heard, for its GATT intents
+    /// and `ble.scan`.
     pub fn heard(&self, r: &Report) {
-        if !r.connectable {
-            return;
-        }
         let key = key_for(&r.device());
+        let mut data = r.data.clone();
+        if let Some(sr) = &r.scan_response {
+            data.extend_from_slice(sr);
+        }
         let mut s = self.seen.lock().unwrap();
-        if s.0.insert(key.clone(), r.address).is_none() {
-            s.1.push_back(key);
-            if s.1.len() > SEEN {
-                if let Some(old) = s.1.pop_front() {
-                    s.0.remove(&old);
-                }
+        let connectable = r.connectable || s.get(&key).is_some_and(|x| x.connectable);
+        if !s.contains_key(&key) && s.len() >= SEEN {
+            // ponytail: O(n) over SEEN on each newcomer once full; an LRU if it ever shows in a profile.
+            if let Some(old) = s.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
+                s.remove(&old);
             }
         }
+        s.insert(
+            key,
+            Seen {
+                address: r.address,
+                connectable,
+                rssi: r.rssi,
+                data,
+                at: Instant::now(),
+            },
+        );
+    }
+
+    /// Where to connect to a device heard connectable.
+    pub(super) fn address(&self, key: &str) -> Option<Address> {
+        self.seen
+            .lock()
+            .unwrap()
+            .get(key)
+            .filter(|s| s.connectable)
+            .map(|s| s.address)
+    }
+
+    /// Devices heard within `window` that `want` takes, strongest first, as `ble.scan` answers them.
+    pub(super) fn scan(
+        &self,
+        window: Duration,
+        want: impl Fn(&bluetooth_adv::Advertisement, Option<&str>) -> bool,
+    ) -> Vec<Value> {
+        let mut found: Vec<(i8, Value)> = self
+            .seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| s.at.elapsed() <= window)
+            .filter_map(|(k, s)| {
+                let adv = bluetooth_adv::Advertisement::parse(&s.data);
+                let name = adv.local_name.as_ref().map(|n| n.name.as_str());
+                want(&adv, name).then(|| (s.rssi, session::device_json(k, s.rssi, &adv)))
+            })
+            .collect();
+        found.sort_by_key(|(rssi, _)| std::cmp::Reverse(*rssi));
+        found.into_iter().map(|(_, v)| v).collect()
+    }
+
+    pub(super) fn host_only(&self) -> Option<Host> {
+        self.host().map(|(h, _)| h)
     }
 
     fn host(&self) -> Option<(Host, String)> {
@@ -171,6 +238,31 @@ impl Router {
         };
         let params = serde_json::to_value(&cmd.params).unwrap_or(Value::Null);
         let params = if params.is_null() { json!({}) } else { params };
+        if session::OPS.contains(&name.as_str()) {
+            let job = Job {
+                key: key.to_string(),
+                id: id.clone(),
+                name,
+                expires: cmd.expires.as_ref().map(|t| f64::from(t.clone())),
+                params,
+            };
+            if job.name == "ble.scan" {
+                out.cmd_res(key, &job.id, "queued", None, None, None);
+                tokio::spawn(session::scan(self.clone(), out.clone(), job));
+            } else {
+                let target = job
+                    .params
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or(key)
+                    .to_string();
+                if !target.starts_with("ble:") || target == controller {
+                    return refuse("invalid", "id is a device's ble: key, as ble.scan gives it");
+                }
+                session::submit(self, out, target, job);
+            }
+            return;
+        }
         let out = out.clone();
         let key = key.to_string();
         if key == controller {
@@ -271,7 +363,7 @@ impl Router {
                 )
             }
         };
-        let Some(address) = self.seen.lock().unwrap().0.get(&key).copied() else {
+        let Some(address) = self.address(&key) else {
             return out.cmd_res(
                 &key,
                 &id,
