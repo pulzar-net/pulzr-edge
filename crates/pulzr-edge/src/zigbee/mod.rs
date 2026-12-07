@@ -703,10 +703,9 @@ impl Zigbee {
                             None,
                         );
                     }
-                    // A rejoin is a device back, or one carried here from
-                    // another site of the org, whose networks are all one
-                    // network: online here either way, and in the next backup
-                    // so a restore of this coordinator keeps it.
+                    // A rejoin is a device back after losing its parent (or
+                    // the coordinator restored onto another gateway): online
+                    // here, and in the next backup so a restore keeps it.
                     self.ctx.out.state(&key(ieee), true, Some(now()), None);
                     self.backup_soon();
                 }
