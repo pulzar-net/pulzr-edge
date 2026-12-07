@@ -702,9 +702,13 @@ impl Zigbee {
                             json!({ "device": key(ieee), "via": null, "rssi": rssi }),
                             None,
                         );
-                        self.ctx.out.state(&key(ieee), true, Some(now()), None);
-                        self.backup_soon();
                     }
+                    // A rejoin is a device back, or one carried here from
+                    // another site of the org, whose networks are all one
+                    // network: online here either way, and in the next backup
+                    // so a restore of this coordinator keeps it.
+                    self.ctx.out.state(&key(ieee), true, Some(now()), None);
+                    self.backup_soon();
                 }
                 HostEvent::DeviceLeft { ieee } => {
                     self.commands.forget(&key(ieee));
