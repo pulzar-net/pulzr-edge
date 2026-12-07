@@ -7,6 +7,7 @@ use crate::sysfs::{self, Usb};
 use crate::table::{ProbeKind, Protocol, Table, UsbIdentity};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// One entry of `radios.detected`, as pulzr-protocol's `detectedRadio`.
@@ -61,6 +62,9 @@ pub enum State {
     InUse,
     Missing,
     Unsupported,
+    /// Plugged in, and its stack could not start it: a Bluetooth dongle
+    /// whose firmware download timed out stays in setup until it is reset.
+    Failed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,7 +346,22 @@ impl Context<'_> {
             .adapter(&identity)
             .filter(|a| a.protocols.contains(&Protocol::Ble));
         // The kernel's driver claimed it as a Bluetooth controller, which is
-        // what naming it means here: there is nothing to probe.
+        // what naming it means here: there is nothing to probe. Whether it
+        // runs is pulzr-ble's to say, by the port it is in (PulzrOS
+        // pulzr-ble's watch): `up` once pulzr-edge-ble has it, `failed` when
+        // it never came up, a re-probe included.
+        let state = match fs::read_to_string(
+            self.root
+                .join("var/run/pulzr-ble")
+                .join(format!("usb-{}", hci.usb.port)),
+        )
+        .as_deref()
+        .map(str::trim)
+        {
+            Ok("up") => State::InUse,
+            Ok("failed") => State::Failed,
+            _ => State::Free,
+        };
         Detected {
             id,
             bus: Bus::Usb,
@@ -365,7 +384,7 @@ impl Context<'_> {
             usb: Some(usb_out(&hci.usb)),
             probe: None,
             use_: None,
-            state: State::Free,
+            state,
             since,
         }
     }

@@ -454,7 +454,7 @@
         },
         "probe": { "enum": ["ok", "no-answer", "unavailable", "not-allowed", "error"] },
         "use": { "enum": ["modbus", null] },
-        "state": { "enum": ["free", "unidentified", "in-use", "missing", "unsupported"] },
+        "state": { "enum": ["free", "unidentified", "in-use", "missing", "unsupported", "failed"] },
         "since": { "$ref": "#/$defs/time" }
       },
       "additionalProperties": false

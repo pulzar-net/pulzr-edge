@@ -425,6 +425,31 @@ fn unique_ids_multi_interface_sticks_and_bluetooth() {
 }
 
 #[test]
+fn a_bluetooth_dongle_is_in_use_or_failed_as_pulzr_ble_says_by_its_port() {
+    let f = Fixture::new();
+    f.hci(
+        &Usb::new("1-1.2", "2357", "0604").serial("58044F617598"),
+        "hci0",
+    );
+    let bench = Bench::default();
+    let state = |f: &Fixture| Run::new(&bench).scan(f).detected[0].state;
+    assert_eq!(state(&f), State::Free, "nothing said: free");
+    let run = f.root().join("var/run/pulzr-ble");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("usb-1-1.2"), "failed\n").unwrap();
+    assert_eq!(state(&f), State::Failed);
+    fs::write(run.join("usb-1-1.2"), "up\n").unwrap();
+    assert_eq!(state(&f), State::InUse);
+    fs::write(run.join("usb-1-1.2"), "failed\n").unwrap();
+    fs::rename(run.join("usb-1-1.2"), run.join("usb-1-1.3")).unwrap();
+    assert_eq!(
+        state(&f),
+        State::Free,
+        "another port's word is not this one's"
+    );
+}
+
+#[test]
 fn without_a_stack_a_known_dongle_is_reported_as_it_ships() {
     let f = Fixture::new();
     f.tty(&zbt1("1-1.2"), 0, "ttyUSB0");
