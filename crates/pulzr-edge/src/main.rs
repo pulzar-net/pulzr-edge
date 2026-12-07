@@ -249,7 +249,10 @@ async fn run_ble(cfg: Config) -> Result<()> {
     )?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), %adapter, transport = %ble.transport, queued = out.pending(), "pulzr-edge ble starting");
     let (stop_tx, stop_rx) = watch::channel(false);
-    let router = Arc::new(pulzr_edge::ble::commands::Router::new(ble.commands));
+    let router = Arc::new(
+        pulzr_edge::ble::commands::Router::new(ble.commands)
+            .with_firmware(cfg.firmware.clone(), dir.join("images")),
+    );
     let opts = mqtt::options(&cfg.broker, &format!("{adapter}-ble")).context("broker options")?;
     let session = tokio::spawn(mqtt::run(
         opts,

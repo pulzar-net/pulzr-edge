@@ -18,6 +18,7 @@
 
 pub mod commands;
 pub mod session;
+pub mod smp;
 pub mod window;
 
 use std::path::PathBuf;

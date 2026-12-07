@@ -60,6 +60,12 @@ pub struct Router {
     pub(super) connecting: tokio::sync::Mutex<()>,
     /// The workers holding devices' connections for their intents.
     pub(super) sessions: Mutex<HashMap<String, tokio::sync::mpsc::Sender<Job>>>,
+    /// One `ble.smp.upload` at a time on this gateway.
+    pub(super) smp_upload: tokio::sync::Mutex<()>,
+    /// Where firmware images may come from, and where the one being
+    /// installed is kept.
+    pub(super) firmware: crate::config::FirmwareCfg,
+    pub(super) images: Option<std::path::PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +128,22 @@ impl Router {
             gatt: tokio::sync::Mutex::new(()),
             connecting: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashMap::new()),
+            smp_upload: tokio::sync::Mutex::new(()),
+            firmware: Default::default(),
+            images: None,
         }
+    }
+
+    /// The `[firmware]` hosts `ble.smp.upload` fetches from, and the
+    /// directory it keeps the image in.
+    pub fn with_firmware(
+        mut self,
+        firmware: crate::config::FirmwareCfg,
+        images: std::path::PathBuf,
+    ) -> Self {
+        self.firmware = firmware;
+        self.images = Some(images);
+        self
     }
 
     /// The host is up.

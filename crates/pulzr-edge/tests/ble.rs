@@ -172,6 +172,11 @@ struct Peer {
 
 impl Peer {
     async fn start() -> Option<Peer> {
+        Peer::script("beacon.py", &[]).await
+    }
+
+    /// One of tests/bumble's scripts, on a free port, with `args` after it.
+    async fn script(name: &str, args: &[&str]) -> Option<Peer> {
         let py = match std::env::var("BUMBLE_PYTHON") {
             Ok(p) => p,
             Err(_) if std::env::var("BUMBLE_REQUIRED").is_ok() => {
@@ -188,11 +193,12 @@ impl Peer {
             .unwrap()
             .port();
         let mut child = tokio::process::Command::new(py)
-            .arg(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/bumble/beacon.py"
+            .arg(format!(
+                "{}/tests/bumble/{name}",
+                env!("CARGO_MANIFEST_DIR")
             ))
             .arg(port.to_string())
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -577,4 +583,153 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         .unwrap();
     assert!(!dir.path().join("up").exists());
     let _ = peer.stdin.write_all(b"stop\n").await;
+}
+
+/// An MCUboot image as the platform serves it: header (version 1.6.1),
+/// body, and an unprotected TLV area with its SHA-256.
+fn mcuboot_image(body_len: usize) -> Vec<u8> {
+    use sha2::Digest;
+    let body: Vec<u8> = (0..body_len).map(|i| (i * 7 % 251) as u8).collect();
+    let mut f = Vec::new();
+    f.extend_from_slice(&0x96f3_b83du32.to_le_bytes());
+    f.extend_from_slice(&0u32.to_le_bytes());
+    f.extend_from_slice(&32u16.to_le_bytes());
+    f.extend_from_slice(&0u16.to_le_bytes());
+    f.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    f.extend_from_slice(&0u32.to_le_bytes());
+    f.extend_from_slice(&[1, 6, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    f.extend_from_slice(&body);
+    let hash = sha2::Sha256::digest(&f);
+    f.extend_from_slice(&0x6907u16.to_le_bytes());
+    f.extend_from_slice(&40u16.to_le_bytes());
+    f.extend_from_slice(&0x10u16.to_le_bytes());
+    f.extend_from_slice(&32u16.to_le_bytes());
+    f.extend_from_slice(&hash);
+    f
+}
+
+/// `ble.smp.upload` end to end: the image list, an upload the device drops
+/// partway, the retry resuming from the device's offset with the kept
+/// image (the source is gone by then), the slot-1 check, the test mark and
+/// the reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bumble_smp_upload_resumes_after_a_drop() {
+    use sha2::Digest;
+    let Some(mut peer) = Peer::script("smp_peer.py", &["40000"]).await else {
+        return;
+    };
+    peer.expect("advertising").await;
+    let dir = tempfile::tempdir().unwrap();
+    let image = mcuboot_image(100_000);
+    let src = dir.path().join("zephyr.signed.bin");
+    std::fs::write(&src, &image).unwrap();
+    std::env::set_var("PULZR_EDGE_OTA_FILE_URLS", "1");
+    let out = Outbox::open(
+        &dir.path().join("outbox"),
+        &format!("edge-{EUI}"),
+        EUI,
+        1 << 24,
+    )
+    .unwrap();
+    let cfg = BleCfg {
+        enabled: true,
+        transport: format!("tcp:127.0.0.1:{}", peer.port),
+        interval_secs: 1,
+        admit: vec!["F12233445577".into()],
+        admit_all: false,
+        min_rssi: -127,
+        active: false,
+        parsed: false,
+        commands: true,
+        random_address: true,
+    };
+    let router =
+        Arc::new(Router::new(true).with_firmware(Default::default(), dir.path().join("images")));
+    let (_stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(ble::run(
+        cfg,
+        dir.path().join("keys"),
+        out.clone(),
+        router.clone(),
+        stop_rx,
+    ));
+    let key = "ble:f12233fffe445577";
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !drain(&out)
+        .iter()
+        .any(|(t, _)| t.ends_with(&format!("/d/{key}/up")))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never heard the device"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    send(&router, &out, key, "images-01", "ble.smp.images", json!({}));
+    let a = answers(&out, key, &["images-01"]).await;
+    assert_eq!(a["images-01"]["status"], "ok", "{}", a["images-01"]);
+    assert_eq!(a["images-01"]["data"]["images"][0]["version"], "1.6.0");
+
+    let params = json!({
+        "url": format!("file://{}", src.display()),
+        "sha256": hex::encode(sha2::Sha256::digest(&image)),
+        "size": image.len(),
+        "version": "1.6.1",
+    });
+    send(
+        &router,
+        &out,
+        key,
+        "upload-01",
+        "ble.smp.upload",
+        params.clone(),
+    );
+    peer.expect("drop").await;
+    let a = answers(&out, key, &["upload-01"]).await;
+    assert_eq!(a["upload-01"]["status"], "failed", "{}", a["upload-01"]);
+    assert_eq!(a["upload-01"]["reason"], "undeliverable");
+
+    // Fetched once: the retry works from the kept copy.
+    std::fs::remove_file(&src).unwrap();
+    send(&router, &out, key, "upload-02", "ble.smp.upload", params);
+    let resumed = peer.expect("resume").await;
+    assert!(resumed["off"].as_u64().unwrap() >= 40_000, "{resumed}");
+    peer.expect("uploaded").await;
+    peer.expect("test").await;
+    peer.expect("reset").await;
+    // `answers` drops events, so the stages are looked for as it goes.
+    let mut stages = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
+    let mut a = std::collections::HashMap::new();
+    while !a.contains_key("upload-02") {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer to upload-02"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for (t, b) in drain(&out) {
+            if t.ends_with(&format!("/d/{key}/event")) && b["name"] == "ota.progress" {
+                schema_check("event", &b);
+                stages.push(b["data"]["stage"].as_str().unwrap().to_string());
+            } else if t.ends_with("/cmd/res") && b["id"] == "upload-02" && b["status"] != "queued" {
+                a.insert("upload-02".to_string(), b);
+            }
+        }
+    }
+    stages.dedup();
+    assert_eq!(stages, ["upload", "verified", "test", "reset"]);
+    let ok = &a["upload-02"];
+    assert_eq!(ok["status"], "ok", "{ok}");
+    let d = &ok["data"];
+    assert_eq!(d["size"], image.len());
+    assert!(d["resumed_from"].as_u64().unwrap() >= 40_000, "{d}");
+    assert_eq!(
+        d["bytes"].as_u64().unwrap() + d["resumed_from"].as_u64().unwrap(),
+        image.len() as u64
+    );
+    assert_eq!(d["slot1"]["version"], "1.6.1");
+    assert_eq!(d["slot1"]["hash"].as_str().unwrap().len(), 64);
+    assert_eq!(d["before"][0]["version"], "1.6.0");
+    let _ = peer.stdin.write_all(b"\n").await;
 }

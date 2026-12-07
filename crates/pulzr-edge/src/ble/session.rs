@@ -9,6 +9,7 @@
 //! | `ble.read` | `id`, `service`, `char` | `b64` |
 //! | `ble.notify` | `id`, `service`, `char`, `count`, `until_b64`, `timeout_ms` | `frames_b64` |
 //! | `ble.close` | `id` | none |
+//! | `ble.smp.upload`, `ble.smp.images` | see [`super::smp`] | |
 //!
 //! Each intent is its own `cmd`, sent to the device's `ble:` key in the
 //! order the codec gave them, as `ip.*` requests are. `id` is a device's
@@ -55,12 +56,14 @@ const DEFAULT_WAIT_MS: u64 = 5_000;
 /// Intents waiting per device before more are refused as busy.
 const QUEUE: usize = 32;
 
-pub const OPS: [&str; 5] = [
+pub const OPS: [&str; 7] = [
     "ble.scan",
     "ble.write",
     "ble.read",
     "ble.notify",
     "ble.close",
+    "ble.smp.upload",
+    "ble.smp.images",
 ];
 
 pub struct Job {
@@ -100,15 +103,15 @@ struct Scan {
     label: Option<String>,
 }
 
-type Fail = (&'static str, &'static str, String);
+pub(super) type Fail = (&'static str, &'static str, String);
 
-fn invalid(d: impl Into<String>) -> Fail {
+pub(super) fn invalid(d: impl Into<String>) -> Fail {
     ("refused", "invalid", d.into())
 }
-fn undeliverable(d: impl Into<String>) -> Fail {
+pub(super) fn undeliverable(d: impl Into<String>) -> Fail {
     ("failed", "undeliverable", d.into())
 }
-fn error(d: impl Into<String>) -> Fail {
+pub(super) fn error(d: impl Into<String>) -> Fail {
     ("failed", "error", d.into())
 }
 
@@ -238,18 +241,18 @@ pub fn device_json(id: &str, rssi: i8, adv: &Advertisement) -> Value {
 }
 
 /// A connection held for a device's intents.
-struct Held {
-    conn: Connection,
-    events: broadcast::Receiver<ConnEvent>,
+pub(super) struct Held {
+    pub(super) conn: Connection,
+    pub(super) events: broadcast::Receiver<ConnEvent>,
     chars: HashMap<(Uuid, Uuid), Characteristic>,
     subscribed: HashSet<u16>,
-    frames: HashMap<u16, VecDeque<Vec<u8>>>,
-    lost: bool,
+    pub(super) frames: HashMap<u16, VecDeque<Vec<u8>>>,
+    pub(super) lost: bool,
 }
 
 impl Held {
     /// Takes what arrived since last asked.
-    fn pump(&mut self) {
+    pub(super) fn pump(&mut self) {
         loop {
             match self.events.try_recv() {
                 Ok(e) => self.event(e),
@@ -261,7 +264,7 @@ impl Held {
         }
     }
 
-    fn event(&mut self, e: ConnEvent) {
+    pub(super) fn event(&mut self, e: ConnEvent) {
         match e {
             ConnEvent::Notification { handle, value, .. } if self.subscribed.contains(&handle) => {
                 self.frames.entry(handle).or_default().push_back(value);
@@ -271,7 +274,7 @@ impl Held {
         }
     }
 
-    async fn char(&mut self, service: Uuid, c: Uuid) -> Result<Characteristic, Fail> {
+    pub(super) async fn char(&mut self, service: Uuid, c: Uuid) -> Result<Characteristic, Fail> {
         if let Some(ch) = self.chars.get(&(service, c)) {
             return Ok(ch.clone());
         }
@@ -291,7 +294,7 @@ impl Held {
         )))
     }
 
-    async fn subscribe(&mut self, service: Uuid, c: Uuid) -> Result<u16, Fail> {
+    pub(super) async fn subscribe(&mut self, service: Uuid, c: Uuid) -> Result<u16, Fail> {
         let ch = self.char(service, c).await?;
         if self.subscribed.insert(ch.value_handle) {
             if let Err(e) = self.conn.gatt().subscribe(&ch, true, false).await {
@@ -332,7 +335,11 @@ async fn worker(router: Arc<Router>, out: Outbox, target: String, mut rx: mpsc::
             out.cmd_res(&job.key, &job.id, "failed", Some("expired"), None, None);
             continue;
         }
-        let r = run(&router, &target, &mut held, &job, &mut waiting, &mut rx).await;
+        let r = if job.name.starts_with("ble.smp.") {
+            super::smp::run(&router, &out, &target, &mut held, &job).await
+        } else {
+            run(&router, &target, &mut held, &job, &mut waiting, &mut rx).await
+        };
         if held.as_ref().is_some_and(|h| h.lost) {
             held = None;
         }
@@ -371,38 +378,7 @@ async fn run(
     };
     let until = p.until_b64.as_deref().map(b64d).transpose()?;
 
-    if held
-        .as_ref()
-        .is_some_and(|h| h.lost || !h.conn.is_connected())
-    {
-        *held = None;
-        return Err(undeliverable("the device disconnected"));
-    }
-    if held.is_none() {
-        let address = router
-            .address(target)
-            .ok_or_else(|| undeliverable("not heard connectable by this gateway"))?;
-        let host = router
-            .host_only()
-            .ok_or_else(|| undeliverable("the Bluetooth controller is not up"))?;
-        let conn = {
-            let _one = router.connecting.lock().await;
-            host.connect(address, &ConnectParams::default())
-                .await
-                .map_err(|e| undeliverable(format!("could not connect: {e}")))?
-        };
-        let events = conn.events();
-        let _ = conn.gatt().exchange_mtu(247).await;
-        *held = Some(Held {
-            conn,
-            events,
-            chars: HashMap::new(),
-            subscribed: HashSet::new(),
-            frames: HashMap::new(),
-            lost: false,
-        });
-    }
-    let h = held.as_mut().expect("connected");
+    let h = connect(router, target, held).await?;
 
     // Every notify already waiting listens before this intent acts.
     while let Ok(j) = rx.try_recv() {
@@ -483,6 +459,48 @@ async fn run(
             Ok(Some(d))
         }
     }
+}
+
+/// The device's held connection, made if there is none. One that dropped
+/// is `undeliverable`: what was set up on it (a device's own
+/// authentication, say) went with it.
+pub(super) async fn connect<'h>(
+    router: &Router,
+    target: &str,
+    held: &'h mut Option<Held>,
+) -> Result<&'h mut Held, Fail> {
+    if held
+        .as_ref()
+        .is_some_and(|h| h.lost || !h.conn.is_connected())
+    {
+        *held = None;
+        return Err(undeliverable("the device disconnected"));
+    }
+    if held.is_none() {
+        let address = router
+            .address(target)
+            .ok_or_else(|| undeliverable("not heard connectable by this gateway"))?;
+        let host = router
+            .host_only()
+            .ok_or_else(|| undeliverable("the Bluetooth controller is not up"))?;
+        let conn = {
+            let _one = router.connecting.lock().await;
+            host.connect(address, &ConnectParams::default())
+                .await
+                .map_err(|e| undeliverable(format!("could not connect: {e}")))?
+        };
+        let events = conn.events();
+        let _ = conn.gatt().exchange_mtu(247).await;
+        *held = Some(Held {
+            conn,
+            events,
+            chars: HashMap::new(),
+            subscribed: HashSet::new(),
+            frames: HashMap::new(),
+            lost: false,
+        });
+    }
+    Ok(held.as_mut().expect("connected"))
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {

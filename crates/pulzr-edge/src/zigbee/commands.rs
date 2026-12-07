@@ -34,10 +34,7 @@ use crate::outbox::{now, Outbox};
 const QUEUE: usize = 32;
 /// The longest `zigbee.wait` (the protocol's limit).
 const MAX_WAIT_MS: u64 = 600_000;
-/// The largest OTA image fetched.
-const MAX_IMAGE: u64 = 16 * 1024 * 1024;
-/// The longest an image download may take.
-const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
+use crate::config::MAX_IMAGE;
 /// Devices with a queue at once.
 const MAX_DEVICES: usize = 4096;
 
@@ -350,7 +347,9 @@ async fn upgrade(host: &Host<AnyAdapter>, ieee: Ieee, job: &Job, ota: &Ota) -> O
     }
     let image = dir.join(format!("{sha256}.ota"));
     let part = dir.join(format!("{sha256}.part"));
-    fetch(url, &part).await.map_err(|e| ("error", e))?;
+    crate::config::fetch_image(url, &part)
+        .await
+        .map_err(|e| ("error", e))?;
     let header = match check(&part, sha256, want_version) {
         Ok(h) => h,
         Err(e) => {
@@ -383,36 +382,6 @@ async fn upgrade(host: &Host<AnyAdapter>, ieee: Ieee, job: &Job, ota: &Ota) -> O
             Err(failure(e))
         }
     }
-}
-
-/// Download with curl (in every PulzrOS image), bounded in size and time.
-async fn fetch(url: &str, to: &Path) -> Result<(), String> {
-    let mut cmd = tokio::process::Command::new("curl");
-    cmd.args(["-fsS", "--proto", "=https,file", "--max-filesize"])
-        .arg(MAX_IMAGE.to_string())
-        .arg("-o")
-        .arg(to)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let run = tokio::time::timeout(FETCH_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| "the image download timed out".to_string())?
-        .map_err(|e| format!("curl: {e}"))?;
-    if !run.status.success() {
-        let _ = std::fs::remove_file(to);
-        // curl's message names the URL, which may be a signed link: keep it
-        // out of the answer and the logs.
-        return Err(match run.status.code() {
-            Some(22) => "the image server refused the download".into(),
-            Some(63) => "the image is over 16 MB".into(),
-            Some(c) => format!("the image download failed (curl {c})"),
-            None => "the image download was stopped".into(),
-        });
-    }
-    Ok(())
 }
 
 /// The image's hash and OTA header.

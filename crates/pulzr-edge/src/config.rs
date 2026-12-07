@@ -73,6 +73,39 @@ impl FirmwareCfg {
     }
 }
 
+/// The largest device firmware image fetched.
+pub const MAX_IMAGE: u64 = 16 * 1024 * 1024;
+
+/// Download with curl (in every PulzrOS image), bounded in size and time.
+pub async fn fetch_image(url: &str, to: &std::path::Path) -> Result<(), String> {
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args(["-fsS", "--proto", "=https,file", "--max-filesize"])
+        .arg(MAX_IMAGE.to_string())
+        .arg("-o")
+        .arg(to)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let run = tokio::time::timeout(std::time::Duration::from_secs(300), cmd.output())
+        .await
+        .map_err(|_| "the image download timed out".to_string())?
+        .map_err(|e| format!("curl: {e}"))?;
+    if !run.status.success() {
+        let _ = std::fs::remove_file(to);
+        // curl's message names the URL, which may be a signed link: keep it
+        // out of the answer and the logs.
+        return Err(match run.status.code() {
+            Some(22) => "the image server refused the download".into(),
+            Some(63) => "the image is over 16 MB".into(),
+            Some(c) => format!("the image download failed (curl {c})"),
+            None => "the image download was stopped".into(),
+        });
+    }
+    Ok(())
+}
+
 fn default_state_dir() -> PathBuf {
     "/var/lib/pulzr-edge".into()
 }
