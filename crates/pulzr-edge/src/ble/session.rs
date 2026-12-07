@@ -49,6 +49,19 @@ use crate::outbox::{now, Outbox};
 
 /// A held connection closes after this long without an intent (the phone's 30 s).
 pub const IDLE: Duration = Duration::from_secs(30);
+
+/// How a connection is made: listening the whole time, for 25 s. A sensor
+/// that saves its battery advertises every 10 s or so, and its connectable
+/// adverts are the only moments it can be reached; the default's 10 s at half
+/// duty missed one in two.
+fn connect_params() -> ConnectParams {
+    ConnectParams {
+        scan_window_ms: 60,
+        timeout_ms: 25_000,
+        ..ConnectParams::default()
+    }
+}
+
 /// The longest an intent may wait (`timeout_ms` at most 15 000).
 const MAX_WAIT_MS: u64 = 15_000;
 /// When an intent names no `timeout_ms` (the phone's 5 s).
@@ -485,7 +498,7 @@ pub(super) async fn connect<'h>(
             .ok_or_else(|| undeliverable("the Bluetooth controller is not up"))?;
         let conn = {
             let _one = router.connecting.lock().await;
-            host.connect(address, &ConnectParams::default())
+            host.connect(address, &connect_params())
                 .await
                 .map_err(|e| undeliverable(format!("could not connect: {e}")))?
         };
