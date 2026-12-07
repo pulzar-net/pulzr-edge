@@ -498,9 +498,19 @@ pub(super) async fn connect<'h>(
             .ok_or_else(|| undeliverable("the Bluetooth controller is not up"))?;
         let conn = {
             let _one = router.connecting.lock().await;
-            host.connect(address, &connect_params())
-                .await
-                .map_err(|e| undeliverable(format!("could not connect: {e}")))?
+            // The scan pauses while the connection is made, as BlueZ does. With
+            // both on at full duty the controller shares the radio between them,
+            // and a Realtek dongle heard every advert of a sensor for 25 s and
+            // connected on none of them.
+            let scan = host.scan_config();
+            if scan.is_some() {
+                let _ = host.stop_scan().await;
+            }
+            let made = host.connect(address, &connect_params()).await;
+            if let Some(scan) = scan {
+                let _ = host.start_scan(scan).await;
+            }
+            made.map_err(|e| undeliverable(format!("could not connect: {e}")))?
         };
         let events = conn.events();
         let _ = conn.gatt().exchange_mtu(247).await;
