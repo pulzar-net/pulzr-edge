@@ -253,10 +253,10 @@ fn the_port_comes_from_pulzr_probes_report() {
     std::fs::write(
         &report,
         json!({ "detected": [ { "id": RADIO, "bus": "usb", "state": "in-use", "port": "1-1.4", "path": "/dev/ttyUSB1" },
-                         { "id": "lan-x", "bus": "tcp", "port": "tcp://10.0.0.9:6638" } ] }).to_string(),
+                         { "id": "lan-x", "bus": "lan", "path": "openca1.local:6638" } ] }).to_string(),
     )
     .unwrap();
     assert_eq!(port_of(&report, RADIO).unwrap(), "/dev/ttyUSB1");
-    assert_eq!(port_of(&report, "lan-x").unwrap(), "tcp://10.0.0.9:6638");
+    assert_eq!(port_of(&report, "lan-x").unwrap(), "tcp://openca1.local:6638");
     assert!(port_of(&report, "usb-gone").is_err());
 }

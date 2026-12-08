@@ -290,7 +290,7 @@ pub fn write_private(path: &Path, value: &Value) -> Result<()> {
 
 /// The radio's port from pulzr-probe's report: its device `path` for a USB or
 /// UART radio (the report's `port` is then where it is plugged in, "1-1.4"),
-/// else `port`, `tcp://address:port` for one on the LAN.
+/// `tcp://host:port` for one on the LAN, whose `path` is `host:port`.
 pub fn port_of(report: &Path, radio: &str) -> Result<String> {
     let text =
         std::fs::read_to_string(report).with_context(|| format!("reading {}", report.display()))?;
@@ -302,6 +302,7 @@ pub fn port_of(report: &Path, radio: &str) -> Result<String> {
         .find(|r| r["id"] == radio)
         .with_context(|| format!("{radio} is not plugged in"))?;
     match found["path"].as_str().or(found["port"].as_str()) {
+        Some(p) if found["bus"] == "lan" && !p.starts_with("tcp://") => Ok(format!("tcp://{p}")),
         Some(p) => Ok(p.to_string()),
         None => bail!("{radio} has no port in pulzr-probe's report"),
     }

@@ -73,6 +73,8 @@
     { "service": "_slzb-06._tcp", "id": "smlight-slzb-06", "label": "SMLIGHT SLZB-06",
       "protocols": ["zigbee"], "probes": ["znp", "ezsp"] },
     { "service": "_uzg-01._tcp", "id": "uzg-01", "label": "UZG-01",
-      "protocols": ["zigbee"], "probes": ["znp"] }
+      "protocols": ["zigbee"], "probes": ["znp"] },
+    { "service": "_zigbee-coordinator._tcp", "id": "zigbee-coordinator", "label": "Network Zigbee coordinator",
+      "protocols": ["zigbee"], "probes": ["ezsp", "znp"] }
   ]
 }
