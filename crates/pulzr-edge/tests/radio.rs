@@ -257,6 +257,9 @@ fn the_port_comes_from_pulzr_probes_report() {
     )
     .unwrap();
     assert_eq!(port_of(&report, RADIO).unwrap(), "/dev/ttyUSB1");
-    assert_eq!(port_of(&report, "lan-x").unwrap(), "tcp://openca1.local:6638");
+    assert_eq!(
+        port_of(&report, "lan-x").unwrap(),
+        "tcp://openca1.local:6638"
+    );
     assert!(port_of(&report, "usb-gone").is_err());
 }
