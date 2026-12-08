@@ -12,10 +12,20 @@
 //! | `bundle <file>`    | the last chunk of `bundle` is written | its output is not read      |
 //! | `wifi-scan <max>`  | `wifi_scan` is written                | the value, at most max bytes |
 //! | `wifi-set`         | `wifi_set` is written (value on stdin) | its output is not read     |
-//! | `hello <nonce>`    | `hello` is written with the nonce     | the value, notified         |
+//! | `hello <nonce> [binding]` | `hello` is written            | the value, notified         |
+//! | `refuse <why>`     | a write could not be used             | its output is not read      |
 //!
 //! The command reports what happened in its next `status`, which is what the
 //! phone sees, so there is one place that says how the gateway is doing.
+//!
+//! The bundle carries the gateway's broker password, and GATT here is open
+//! (no pairing: Just Works would add a prompt and authenticate nothing). So
+//! the phone seals what it sends: its hello write carries an X25519 key, the
+//! gateway answers with its own, and the hello's signature (pulzr-claim, by
+//! the claim's commitment) covers both keys through `binding`. A device that
+//! relays the exchange cannot swap either key without breaking a signature
+//! only this gateway can make, and cannot open what is sealed. `bundle` is
+//! taken sealed only; `wifi_set` sealed or, for a personal network, not.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -27,6 +37,9 @@ use bluetooth_host::{AdvertisingParams, Host, HostEvent, Role};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+
+use ring::{aead, agreement, hkdf};
+use sha2::{Digest, Sha256};
 
 /// How the service runs.
 #[derive(Debug, Clone)]
@@ -59,6 +72,70 @@ const VALUE_MAX: usize = 512;
 /// `bundle` chunk header bits.
 const FIRST: u8 = 0x01;
 const LAST: u8 = 0x02;
+/// What sealed values are bound to, so one cannot stand in for the other.
+const AAD_BUNDLE: &[u8] = b"pulzar-bundle";
+const AAD_WIFI: &[u8] = b"pulzar-wifi";
+
+/// The key a hello agreed: values the phone seals under it open here.
+pub struct Sealer(aead::LessSafeKey);
+
+/// The gateway's half of a hello with a phone key: its own X25519 public key,
+/// the binding the hello signs (SHA-256 of the phone's key then the gateway's,
+/// hex), and the key, HKDF-SHA256 over the shared secret with the binding as
+/// salt and `pulzar-seal\n<nonce>` as info.
+pub fn agree(nonce: &str, phone: &[u8]) -> Option<([u8; 32], String, Sealer)> {
+    let rng = ring::rand::SystemRandom::new();
+    let mine = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).ok()?;
+    let public: [u8; 32] = mine.compute_public_key().ok()?.as_ref().try_into().ok()?;
+    let binding = Sha256::new()
+        .chain_update(phone)
+        .chain_update(public)
+        .finalize();
+    let key = agreement::agree_ephemeral(
+        mine,
+        &agreement::UnparsedPublicKey::new(&agreement::X25519, phone),
+        |shared| derive(&binding, nonce, shared),
+    )
+    .ok()??;
+    Some((public, hex::encode(binding), Sealer(key)))
+}
+
+fn derive(binding: &[u8], nonce: &str, shared: &[u8]) -> Option<aead::LessSafeKey> {
+    let info = [b"pulzar-seal\n".as_slice(), nonce.as_bytes()];
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, binding).extract(shared);
+    let okm = prk.expand(&info, &aead::CHACHA20_POLY1305).ok()?;
+    Some(aead::LessSafeKey::new(aead::UnboundKey::from(okm)))
+}
+
+impl Sealer {
+    /// A sealed value: 12-byte nonce, then ciphertext and tag (CryptoKit's
+    /// `ChaChaPoly.SealedBox.combined`).
+    pub fn open(&self, aad: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        if sealed.len() < 12 + 16 {
+            return None;
+        }
+        let (n, ct) = sealed.split_at(12);
+        let nonce = aead::Nonce::try_assume_unique_for_key(n).ok()?;
+        let mut buf = ct.to_vec();
+        let plain = self
+            .0
+            .open_in_place(nonce, aead::Aad::from(aad), &mut buf)
+            .ok()?;
+        Some(plain.to_vec())
+    }
+}
+
+/// A `hello` write: the nonce, then optionally `:` and the phone's X25519
+/// public key in hex.
+fn hello_write(v: &[u8]) -> Option<(&str, Option<Vec<u8>>)> {
+    let v = std::str::from_utf8(v).ok()?;
+    let (nonce, key) = match v.split_once(':') {
+        Some((n, k)) => (n, Some(hex::decode(k).ok().filter(|k| k.len() == 32)?)),
+        None => (v, None),
+    };
+    nonce_ok(nonce.as_bytes()).then_some((nonce, key))
+}
+
 /// The app's nonce for `hello`: what the gateway signs, and nothing that
 /// could read as an option on the helper's command line.
 fn nonce_ok(v: &[u8]) -> bool {
@@ -168,6 +245,7 @@ pub async fn run(cfg: SetupCfg, host: Host) -> String {
         host,
         running: None,
         chunks: Chunks::default(),
+        sealer: None,
         state: Vec::new(),
         scan_response: Vec::new(),
     };
@@ -179,7 +257,12 @@ pub async fn run(cfg: SetupCfg, host: Host) -> String {
                 // A legacy set stops for good when a phone connects; a
                 // connection that ends leaves the gateway to be found again.
                 Ok(HostEvent::Connected(c)) if c.role() == Role::Peripheral => s.readvertise().await,
-                Ok(HostEvent::Disconnected { .. }) => s.readvertise().await,
+                Ok(HostEvent::Disconnected { .. }) => {
+                    // A hello's key is that phone's, for that connection.
+                    s.sealer = None;
+                    s.chunks = Chunks::default();
+                    s.readvertise().await
+                }
                 Ok(HostEvent::Stopped(reason)) => return reason,
                 Ok(_) => {}
                 // ponytail: the setup task shares the host's event channel with
@@ -197,6 +280,7 @@ struct Setup {
     host: Host,
     running: Option<Running>,
     chunks: Chunks,
+    sealer: Option<Sealer>,
     state: Vec<u8>,
     scan_response: Vec<u8>,
 }
@@ -330,7 +414,25 @@ impl Setup {
         if attribute == r.bundle {
             let _ = server.set(r.bundle, &[]);
             match self.chunks.add(&value) {
-                Ok(Some(bundle)) => {
+                Ok(Some(sealed)) => {
+                    let Some(bundle) = self
+                        .sealer
+                        .as_ref()
+                        .and_then(|k| k.open(AAD_BUNDLE, &sealed))
+                    else {
+                        tracing::warn!("setup bundle: not sealed under this connection's hello");
+                        helper(
+                            &self.cfg,
+                            &[
+                                "refuse",
+                                "Send the bundle again: it was not sealed for this gateway.",
+                            ],
+                            None,
+                        )
+                        .await;
+                        self.refresh().await;
+                        return;
+                    };
                     let path = std::env::temp_dir()
                         .join(format!(".pulzr-setup-bundle-{}", std::process::id()));
                     if write_private(&path, &bundle).is_ok() {
@@ -353,20 +455,52 @@ impl Setup {
             // A hello answers one nonce: never leave the last one to be read
             // as the answer to this.
             let _ = server.set(r.hello, &[]);
-            if !nonce_ok(&value) {
+            let Some((nonce, phone)) = hello_write(&value) else {
                 tracing::warn!("setup hello: not a nonce");
                 return;
-            }
-            let nonce = String::from_utf8_lossy(&value).into_owned();
-            if let Some(mut out) = helper(&self.cfg, &["hello", &nonce], None).await {
-                out.truncate(VALUE_MAX);
-                let _ = server.notify(r.hello, &out).await;
-            }
+            };
+            let nonce = nonce.to_string();
+            let agreed = phone.and_then(|p| agree(&nonce, &p));
+            let binding = agreed.as_ref().map(|a| a.1.clone()).unwrap_or_default();
+            let Some(out) = helper(&self.cfg, &["hello", &nonce, &binding], None).await else {
+                return;
+            };
+            let mut out = match (agreed, serde_json::from_slice::<Value>(&out)) {
+                (Some((public, _, sealer)), Ok(Value::Object(mut m))) => {
+                    m.insert("gatewayKey".into(), Value::String(hex::encode(public)));
+                    self.sealer = Some(sealer);
+                    serde_json::to_vec(&m).unwrap_or_default()
+                }
+                _ => out,
+            };
+            out.truncate(VALUE_MAX);
+            let _ = server.notify(r.hello, &out).await;
             return;
         } else if attribute == r.wifi_set {
             // The passphrase is not kept in the database.
             let _ = server.set(r.wifi_set, &[]);
-            helper(&self.cfg, &["wifi-set"], Some(&value)).await;
+            // A JSON object as it is; anything else is sealed.
+            let value = if value.first() == Some(&b'{') {
+                Some(value)
+            } else {
+                self.sealer.as_ref().and_then(|k| k.open(AAD_WIFI, &value))
+            };
+            match value {
+                Some(v) => {
+                    helper(&self.cfg, &["wifi-set"], Some(&v)).await;
+                }
+                None => {
+                    helper(
+                        &self.cfg,
+                        &[
+                            "refuse",
+                            "Send the network again: it was not sealed for this gateway.",
+                        ],
+                        None,
+                    )
+                    .await;
+                }
+            }
         } else {
             return;
         }
@@ -470,6 +604,74 @@ mod tests {
             }
         }
         assert_eq!(r, Err("bundle too long"));
+    }
+
+    #[test]
+    fn sealed_values_open_only_under_their_hello() {
+        // The phone's key first: the gateway answers a hello that carries it.
+        let rng = ring::rand::SystemRandom::new();
+        let phone = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
+        let phone_pub = phone.compute_public_key().unwrap().as_ref().to_vec();
+        let (gw_pub, binding, sealer) = agree("1765100000.n", &phone_pub).unwrap();
+        let want = Sha256::new()
+            .chain_update(&phone_pub)
+            .chain_update(gw_pub)
+            .finalize();
+        assert_eq!(
+            binding,
+            hex::encode(want),
+            "binding: SHA-256 of phone key then gateway key"
+        );
+        // The phone derives the same key from the gateway's public key.
+        let key = agreement::agree_ephemeral(
+            phone,
+            &agreement::UnparsedPublicKey::new(&agreement::X25519, gw_pub),
+            |shared| derive(&want, "1765100000.n", shared),
+        )
+        .unwrap()
+        .unwrap();
+        let seal = |aad: &[u8], plain: &[u8]| {
+            let n = [7u8; 12];
+            let mut buf = plain.to_vec();
+            key.seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(n),
+                aead::Aad::from(aad),
+                &mut buf,
+            )
+            .unwrap();
+            [n.as_slice(), &buf].concat()
+        };
+        let sealed = seal(AAD_BUNDLE, b"{\"bundle\":\"x\"}");
+        assert_eq!(
+            sealer.open(AAD_BUNDLE, &sealed).as_deref(),
+            Some(b"{\"bundle\":\"x\"}".as_slice())
+        );
+        assert!(
+            sealer.open(AAD_WIFI, &sealed).is_none(),
+            "a bundle is not a network"
+        );
+        let mut bad = sealed.clone();
+        bad[20] ^= 1;
+        assert!(sealer.open(AAD_BUNDLE, &bad).is_none(), "tampered");
+        assert!(
+            sealer.open(AAD_BUNDLE, b"{\"bundle\":\"x\"}").is_none(),
+            "plain"
+        );
+        // Another hello's key opens nothing of this one's.
+        let (_, _, other) = agree("1765100000.n", &phone_pub).unwrap();
+        assert!(other.open(AAD_BUNDLE, &sealed).is_none());
+    }
+
+    #[test]
+    fn hello_writes() {
+        assert_eq!(hello_write(b"1765100000.n"), Some(("1765100000.n", None)));
+        let k = "ab".repeat(32);
+        assert_eq!(
+            hello_write(format!("1765100000.n:{k}").as_bytes()),
+            Some(("1765100000.n", Some(vec![0xab; 32])))
+        );
+        assert_eq!(hello_write(b"1765100000.n:abcd"), None, "a short key");
+        assert_eq!(hello_write(b"-n"), None);
     }
 
     #[test]

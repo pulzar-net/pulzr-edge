@@ -2406,6 +2406,7 @@ dependencies = [
  "matter-model",
  "pulzr-protocol",
  "reqwest",
+ "ring",
  "rumqttc",
  "rustls",
  "schemars",

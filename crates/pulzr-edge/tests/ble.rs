@@ -759,9 +759,10 @@ status)
         echo '{{"advertise":true,"service_data":"869aee12599cc5bb","identity":{{"eui":"869aee12599cc5bb","board":"rpi3"}},"state":{{"state":"unadopted","wifi":"'"$(cat "$D/wifi" 2>/dev/null)"'"}}}}'
     fi ;;
 wifi-scan) echo '[{{"ssid":"Site","signal":-50,"security":"psk"}}]' ;;
-hello) echo '{{"eui":"869aee12599cc5bb","nonce":"'"$2"'","certSha256":"","registered":true,"sig":"'"$(printf %064d 1)"'","sigQr":"'"$(printf %064d 2)"'"}}' ;;
+hello) echo '{{"eui":"869aee12599cc5bb","nonce":"'"$2"'","certSha256":"'"$3"'","registered":true,"sig":"'"$(printf %064d 1)"'","sigQr":"'"$(printf %064d 2)"'"}}' ;;
 wifi-set) cat > "$D/wifi.json"; printf joining > "$D/wifi" ;;
 bundle) cp "$2" "$D/bundle"; touch "$D/adopted" ;;
+refuse) echo "$2" >> "$D/refused" ;;
 *) exit 2 ;;
 esac
 "#
@@ -791,6 +792,7 @@ esac
     let hello = phone.expect("hello").await;
     assert_eq!(hello["value"]["nonce"], "1765100000.phone-nonce");
     assert_eq!(hello["value"]["sig"].as_str().unwrap().len(), 64);
+    assert_eq!(hello["binding_ok"], true, "the hello signs both keys");
     let scan = phone.expect("wifi_scan").await;
     assert_eq!(scan["value"][0]["ssid"], "Site");
     phone.expect("bundle_sent").await;
@@ -810,6 +812,11 @@ esac
     assert_eq!(
         std::fs::read(dir.path().join("bundle")).unwrap(),
         b"signed-bundle-".repeat(40)
+    );
+    let refused = std::fs::read_to_string(dir.path().join("refused")).unwrap();
+    assert!(
+        refused.contains("not sealed"),
+        "a bundle in the clear is refused: {refused}"
     );
     let _ = phone.stdin.write_all(b"\n").await;
     let _ = stop_tx.send(true);

@@ -13,8 +13,15 @@ Events go to stdout as JSON lines. A line on stdin ends it.
 """
 
 import asyncio
+import hashlib
 import json
+import os
 import sys
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from bumble.controller import Controller
 from bumble.core import UUID, AdvertisingData
@@ -78,23 +85,44 @@ async def main():
     await peer.subscribe(ch[STATE], lambda v: states.put_nowait(bytes(v)))
     await peer.subscribe(ch[WIFI_SCAN], lambda v: scans.put_nowait(None))
 
+    # The hello carries the phone's X25519 key; the gateway answers with its
+    # own, the binding the gateway signed covers both, and both derive the
+    # key the bundle is sealed under (what the app does with CryptoKit).
+    nonce = "1765100000.phone-nonce"
+    mine = X25519PrivateKey.generate()
+    mine_pub = mine.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     hellos = asyncio.Queue()
     await peer.subscribe(ch[HELLO], lambda v: hellos.put_nowait(None))
-    await peer.write_value(ch[HELLO], b"1765100000.phone-nonce", with_response=True)
+    await peer.write_value(ch[HELLO], f"{nonce}:{mine_pub.hex()}".encode(), with_response=True)
     await asyncio.wait_for(hellos.get(), 20)
-    emit("hello", value=json.loads(await peer.read_value(ch[HELLO])))
+    hello = json.loads(await peer.read_value(ch[HELLO]))
+    gw_pub = bytes.fromhex(hello["gatewayKey"])
+    binding = hashlib.sha256(mine_pub + gw_pub).digest()
+    shared = mine.exchange(X25519PublicKey.from_public_bytes(gw_pub))
+    key = HKDF(hashes.SHA256(), 32, binding, b"pulzar-seal\n" + nonce.encode()).derive(shared)
+
+    def seal(aad, plain):
+        n = os.urandom(12)
+        return n + ChaCha20Poly1305(key).encrypt(n, plain, aad)
+
+    emit("hello", value=hello, binding_ok=hello["certSha256"] == binding.hex())
 
     await peer.write_value(ch[WIFI_SCAN], b"\x01", with_response=True)
     await asyncio.wait_for(scans.get(), 20)
     emit("wifi_scan", value=json.loads(await peer.read_value(ch[WIFI_SCAN])))
 
-    await peer.write_value(ch[WIFI_SET], json.dumps({"ssid": "Site", "key": "hunter22"}).encode(), with_response=True)
+    wifi = json.dumps({"ssid": "Site", "key": "hunter22"}).encode()
+    await peer.write_value(ch[WIFI_SET], seal(b"pulzar-wifi", wifi), with_response=True)
+
+    async def send_bundle(data):
+        parts = [data[i : i + 200] for i in range(0, len(data), 200)]
+        for i, part in enumerate(parts):
+            head = (1 if i == 0 else 0) | (2 if i == len(parts) - 1 else 0)
+            await peer.write_value(ch[BUNDLE], bytes([head]) + part, with_response=True)
 
     bundle = b"signed-bundle-" * 40  # 560 bytes, more than one write
-    parts = [bundle[i : i + 200] for i in range(0, len(bundle), 200)]
-    for i, part in enumerate(parts):
-        head = (1 if i == 0 else 0) | (2 if i == len(parts) - 1 else 0)
-        await peer.write_value(ch[BUNDLE], bytes([head]) + part, with_response=True)
+    await send_bundle(bundle)  # in the clear: refused
+    await send_bundle(seal(b"pulzar-bundle", bundle))
     emit("bundle_sent", size=len(bundle))
 
     while True:
