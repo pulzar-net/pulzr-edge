@@ -733,3 +733,80 @@ async fn bumble_smp_upload_resumes_after_a_drop() {
     assert_eq!(d["before"][0]["version"], "1.6.0");
     let _ = peer.stdin.write_all(b"\n").await;
 }
+
+/// The setup service, end to end: a phone finds the gateway by the service
+/// UUID, reads `identity`, asks for a WiFi scan, sends a network and a bundle
+/// in chunks, and hears `adopted` before the service goes. The helper here is
+/// a shell script standing in for the gateway's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bumble_setup_service_adopts_from_a_phone() {
+    let Some(mut phone) = Peer::script("setup_phone.py", &[]).await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().display();
+    let helper = dir.path().join("helper");
+    std::fs::write(
+        &helper,
+        format!(
+            r#"#!/bin/sh
+D="{d}"
+case "$1" in
+status)
+    if [ -f "$D/adopted" ]; then
+        echo '{{"advertise":false,"state":{{"state":"adopted"}}}}'
+    else
+        echo '{{"advertise":true,"service_data":"869aee12599cc5bb","identity":{{"eui":"869aee12599cc5bb","board":"rpi3"}},"state":{{"state":"unadopted","wifi":"'"$(cat "$D/wifi" 2>/dev/null)"'"}}}}'
+    fi ;;
+wifi-scan) echo '[{{"ssid":"Site","signal":-50,"security":"psk"}}]' ;;
+wifi-set) cat > "$D/wifi.json"; printf joining > "$D/wifi" ;;
+bundle) cp "$2" "$D/bundle"; touch "$D/adopted" ;;
+*) exit 2 ;;
+esac
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(ble::run_setup(
+        format!("tcp:127.0.0.1:{}", phone.port),
+        // Bumble's simulated link carries LE data for random addresses only.
+        true,
+        dir.path().join("keys"),
+        ble::setup::SetupCfg {
+            command: helper.clone(),
+            poll: Duration::from_millis(500),
+        },
+        stop_rx,
+    ));
+
+    let found = phone.expect("found").await;
+    assert_eq!(found["name"], "Pulzar");
+    let id = phone.expect("identity").await;
+    assert_eq!(id["value"]["eui"], "869aee12599cc5bb");
+    assert_eq!(id["value"]["board"], "rpi3");
+    let scan = phone.expect("wifi_scan").await;
+    assert_eq!(scan["value"][0]["ssid"], "Site");
+    phone.expect("bundle_sent").await;
+    let mut states = Vec::new();
+    loop {
+        let s = phone.expect("state").await;
+        let st = s["value"]["state"].as_str().unwrap().to_string();
+        states.push(s["value"].clone());
+        if st == "adopted" {
+            break;
+        }
+    }
+    assert!(states.iter().any(|s| s["wifi"] == "joining"), "{states:?}");
+    let wifi: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("wifi.json")).unwrap()).unwrap();
+    assert_eq!(wifi, json!({"ssid": "Site", "key": "hunter22"}));
+    assert_eq!(
+        std::fs::read(dir.path().join("bundle")).unwrap(),
+        b"signed-bundle-".repeat(40)
+    );
+    let _ = phone.stdin.write_all(b"\n").await;
+    let _ = stop_tx.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
+}

@@ -18,6 +18,7 @@
 
 pub mod commands;
 pub mod session;
+pub mod setup;
 pub mod smp;
 pub mod window;
 
@@ -171,14 +172,19 @@ pub fn up_body(h: &Heard, via: &str, parsed: bool) -> Value {
 }
 
 /// Opens the controller, retrying while it is absent or still loading firmware.
-async fn open(cfg: &BleCfg, dir: PathBuf, stop: &mut watch::Receiver<bool>) -> Option<Host> {
-    let spec: TransportSpec = cfg.transport.parse().ok()?;
+async fn open(
+    transport: &str,
+    random_address: bool,
+    dir: PathBuf,
+    stop: &mut watch::Receiver<bool>,
+) -> Option<Host> {
+    let spec: TransportSpec = transport.parse().ok()?;
     let mut delay = Duration::from_secs(1);
     loop {
         let host_cfg = HostConfig {
             data_dir: Some(dir.clone()),
             device_name: "gateway".into(),
-            use_public_address: !cfg.random_address,
+            use_public_address: !random_address,
             ..HostConfig::default()
         };
         match Host::open(&spec, host_cfg).await {
@@ -213,7 +219,14 @@ pub async fn run(
     }
     loop {
         let _ = std::fs::remove_file(&up);
-        let Some(host) = open(&cfg, data_dir.clone(), &mut stop).await else {
+        let Some(host) = open(
+            &cfg.transport,
+            cfg.random_address,
+            data_dir.clone(),
+            &mut stop,
+        )
+        .await
+        else {
             return Ok(());
         };
         let controller = key_for(&host.address());
@@ -230,6 +243,37 @@ pub async fn run(
             Some(r) => {
                 tracing::warn!(reason = %r, "Bluetooth host stopped; reopening");
                 tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    }
+}
+
+/// `pulzr-edge ble-setup`: only the setup service (see [`setup`]), for a
+/// gateway that has no broker login yet. No scanning and nothing published;
+/// the controller is reopened if it goes away, until `stop`.
+pub async fn run_setup(
+    transport: String,
+    random_address: bool,
+    data_dir: PathBuf,
+    cfg: setup::SetupCfg,
+    mut stop: watch::Receiver<bool>,
+) -> Result<()> {
+    if transport.parse::<TransportSpec>().is_err() {
+        bail!("transport {transport:?}: want hciN, serial:PATH:BAUD or tcp:HOST:PORT");
+    }
+    loop {
+        let Some(host) = open(&transport, random_address, data_dir.clone(), &mut stop).await else {
+            return Ok(());
+        };
+        tracing::info!(controller = %key_for(&host.address()), "Bluetooth controller up (setup service)");
+        tokio::select! {
+            r = setup::run(cfg.clone(), host.clone()) => {
+                tracing::warn!(reason = %r, "Bluetooth host stopped; reopening");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            _ = stop.changed() => {
+                let _ = host.stop_all_advertising().await;
+                return Ok(());
             }
         }
     }

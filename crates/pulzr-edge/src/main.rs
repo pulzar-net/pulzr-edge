@@ -29,6 +29,19 @@ async fn main() -> Result<()> {
             (Some(p), None, None) => return run_ip(Config::load(std::path::Path::new(&p))?).await,
             _ => usage(),
         },
+        Some("ble-setup") => {
+            let (Some(transport), Some(dir)) = (args.next(), args.next()) else {
+                usage()
+            };
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| "info".into()),
+                )
+                .init();
+            let command = args.next().unwrap_or_else(|| "pulzr-setup".into());
+            return run_ble_setup(transport, dir.into(), command.into()).await;
+        }
         Some("ble") => match args.next() {
             Some(p) => (true, p.into()),
             None => usage(),
@@ -161,6 +174,8 @@ fn usage() -> ! {
     eprintln!(
         "usage: pulzr-edge <config.toml>                       Modbus
        pulzr-edge ble <config.toml>                   Bluetooth LE ([ble] in the config)
+       pulzr-edge ble-setup <transport> <dir> [command]  only the setup service a phone app adopts
+                                                      the gateway through (command: pulzr-setup)
        pulzr-edge ip <config.toml>                    requests to LAN devices ([ip] in the config)
        pulzr-edge ip request <config.toml> <op> < params.json  one request (ip.http, ip.tcp, ip.udp)
        pulzr-edge radio serve <radio id> <config.toml>  a radio module (docs/radio-modules.md in PulzrOS)
@@ -275,6 +290,34 @@ async fn run_ble(cfg: Config) -> Result<()> {
     let _ = tokio::time::timeout(Duration::from_secs(5), session).await;
     out.flush();
     tracing::info!(left_in_buffer = out.pending(), "stopped");
+    Ok(())
+}
+
+/// `pulzr-edge ble-setup`: the setup service alone, for a gateway with no
+/// broker login yet (src/ble/setup.rs).
+#[cfg(not(all(target_endian = "little", feature = "ble")))]
+async fn run_ble_setup(_t: String, _dir: PathBuf, _command: PathBuf) -> Result<()> {
+    anyhow::bail!(
+        "this pulzr-edge has no Bluetooth (pulzr-edge-ble has it, on little-endian machines)"
+    )
+}
+
+#[cfg(all(target_endian = "little", feature = "ble"))]
+async fn run_ble_setup(transport: String, dir: PathBuf, command: PathBuf) -> Result<()> {
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), transport = %transport, command = %command.display(), "pulzr-edge ble-setup starting");
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let cfg = pulzr_edge::ble::setup::SetupCfg {
+        command,
+        poll: Duration::from_secs(5),
+    };
+    let task = tokio::spawn(async move {
+        pulzr_edge::ble::run_setup(transport.clone(), false, dir, cfg, stop_rx).await
+    });
+    tokio::select! {
+        r = task => return r?,
+        _ = shutdown_signal() => {}
+    }
+    let _ = stop_tx.send(true);
     Ok(())
 }
 
