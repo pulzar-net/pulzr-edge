@@ -946,7 +946,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-edge"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-probe"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "jsonschema",
  "libc",
@@ -2448,7 +2448,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-protocol"
-version = "0.5.14"
+version = "0.5.15"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -3107,7 +3107,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3576,10 +3576,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4601,9 +4601,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-ash"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71283f2d6f62273f83f892380856bcbfdf66bb208bc09f40e0ea0629d5fd073f"
+checksum = "3473cf71fea9fe0fbf526d2f5b6a5c295621396c0f6d8cbe38fe0d725e33bcc0"
 dependencies = [
  "crc",
  "thiserror",
@@ -4613,9 +4613,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-bridge"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1262505139f6e2a035a25bfc9ac3878eb70c4e90b27a76c9e2cd0f04d021aee5"
+checksum = "4f96ccf148eba098e65eb75d5d9b73487c256a8b4408e236e205825fedc90f0a"
 dependencies = [
  "lexopt",
  "rumqttc",
@@ -4634,9 +4634,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-deconz"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c192d026e6c710a45f31de648bd888429c579b7a25b3df8bfeac9dbf608633d9"
+checksum = "486e1f9be61dab0856ae76a4fc84bf9d79e809de53a30e9d49dc0c7cb1db831e"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4646,9 +4646,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-ezsp"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "003e0f9d4ce7f776e8e408595af1eb48792032bd6a43aaf03caa3fc877d238d4"
+checksum = "bc2f0246cbbe4da24e20f7b224e486626a903f794c166b0905fffd128016ecc7"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4659,9 +4659,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-host"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce33f782cbe3f242875c4d074c19ba72cfedbb6200804512a5c68cb1043a2c9b"
+checksum = "f4c4547d7b0f10cc40972fad68f956c59f92ce5535ac8090596980d8713d1279"
 dependencies = [
  "aes",
  "crc",
@@ -4683,9 +4683,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-primitives"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c126665099d57abe9dece0688522510269433aaee26b30154b77e8b300436a4"
+checksum = "dde501041b6360e2dc4dd19dfa1ccd368ff77673fdcd07de489d647457ac2b6f"
 dependencies = [
  "serde",
  "thiserror",
@@ -4693,9 +4693,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-sim"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05577a12932ea6c89d8ab3d565f307d3603a6496c0270ec3db6abfe6ac4349ac"
+checksum = "886da9ab17e2f7ec63ceb6b858b58b13f3ca8ebb25739c6843858ad00af6b160"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4712,9 +4712,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-zcl"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae1d3e5dfefd51f7cd966883aee0bfd7914b0ae8f246b3facad2e1404ac7a9c"
+checksum = "01eaeb9a73070c5e3fc42707d9103507987a07be9145e4b9b28a6fce3fe79b56"
 dependencies = [
  "half",
  "serde",
@@ -4725,9 +4725,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-zdo"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42d1471f0f13c03269473c83d74475218165c34f7b4a244af73d0c70d64ff63e"
+checksum = "ce6113904d61814ad64dc290b4d30c288b5d2ab4913ce0f6c99c19b9a5e0769b"
 dependencies = [
  "serde",
  "thiserror",
@@ -4736,9 +4736,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-znp"
-version = "0.3.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b010790efcddddffebdefda132666fc66adfd9410dade6e91c3074e4a15be685"
+checksum = "5220ba4e5ce6cb66d131f92f05ab7d65d72a0c1e192091de96e25e9c98b7f710"
 dependencies = [
  "thiserror",
  "tokio",
