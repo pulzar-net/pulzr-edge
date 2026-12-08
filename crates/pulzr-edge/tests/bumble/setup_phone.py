@@ -3,7 +3,8 @@
 Like beacon.py: two virtual controllers on one simulated link, one reached
 by the module under test over H4 on TCP. This one is a phone app: it scans
 for the setup service UUID, connects,
-reads `identity`, subscribes to `state` and `wifi_scan`, asks for a WiFi scan,
+reads `identity`, asks for a signed hello, subscribes to `state` and
+`wifi_scan`, asks for a WiFi scan,
 sends a WiFi network, then a bundle in chunks, and reports what it saw.
 
     python setup_phone.py PORT
@@ -25,7 +26,7 @@ from bumble.transport import open_transport
 from bumble.transport.common import AsyncPipeSink
 
 BASE = "5A11{:04X}-3ADF-46A6-8BEF-8EEDB30A9DB7"
-SERVICE, IDENTITY, BUNDLE, WIFI_SCAN, WIFI_SET, STATE = (UUID(BASE.format(n)) for n in range(6))
+SERVICE, IDENTITY, BUNDLE, WIFI_SCAN, WIFI_SET, STATE, HELLO = (UUID(BASE.format(n)) for n in range(7))
 
 
 def emit(event, **kw):
@@ -76,6 +77,12 @@ async def main():
     scans = asyncio.Queue()
     await peer.subscribe(ch[STATE], lambda v: states.put_nowait(bytes(v)))
     await peer.subscribe(ch[WIFI_SCAN], lambda v: scans.put_nowait(None))
+
+    hellos = asyncio.Queue()
+    await peer.subscribe(ch[HELLO], lambda v: hellos.put_nowait(None))
+    await peer.write_value(ch[HELLO], b"1765100000.phone-nonce", with_response=True)
+    await asyncio.wait_for(hellos.get(), 20)
+    emit("hello", value=json.loads(await peer.read_value(ch[HELLO])))
 
     await peer.write_value(ch[WIFI_SCAN], b"\x01", with_response=True)
     await asyncio.wait_for(scans.get(), 20)

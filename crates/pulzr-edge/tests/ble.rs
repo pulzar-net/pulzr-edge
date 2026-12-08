@@ -759,6 +759,7 @@ status)
         echo '{{"advertise":true,"service_data":"869aee12599cc5bb","identity":{{"eui":"869aee12599cc5bb","board":"rpi3"}},"state":{{"state":"unadopted","wifi":"'"$(cat "$D/wifi" 2>/dev/null)"'"}}}}'
     fi ;;
 wifi-scan) echo '[{{"ssid":"Site","signal":-50,"security":"psk"}}]' ;;
+hello) echo '{{"eui":"869aee12599cc5bb","nonce":"'"$2"'","certSha256":"","registered":true,"sig":"'"$(printf %064d 1)"'","sigQr":"'"$(printf %064d 2)"'"}}' ;;
 wifi-set) cat > "$D/wifi.json"; printf joining > "$D/wifi" ;;
 bundle) cp "$2" "$D/bundle"; touch "$D/adopted" ;;
 *) exit 2 ;;
@@ -786,6 +787,10 @@ esac
     let id = phone.expect("identity").await;
     assert_eq!(id["value"]["eui"], "869aee12599cc5bb");
     assert_eq!(id["value"]["board"], "rpi3");
+    // Longer than a notification carries at an iPhone's MTU: read after it.
+    let hello = phone.expect("hello").await;
+    assert_eq!(hello["value"]["nonce"], "1765100000.phone-nonce");
+    assert_eq!(hello["value"]["sig"].as_str().unwrap().len(), 64);
     let scan = phone.expect("wifi_scan").await;
     assert_eq!(scan["value"][0]["ssid"], "Site");
     phone.expect("bundle_sent").await;

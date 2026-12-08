@@ -12,6 +12,7 @@
 //! | `bundle <file>`    | the last chunk of `bundle` is written | its output is not read      |
 //! | `wifi-scan <max>`  | `wifi_scan` is written                | the value, at most max bytes |
 //! | `wifi-set`         | `wifi_set` is written (value on stdin) | its output is not read     |
+//! | `hello <nonce>`    | `hello` is written with the nonce     | the value, notified         |
 //!
 //! The command reports what happened in its next `status`, which is what the
 //! phone sees, so there is one place that says how the gateway is doing.
@@ -49,6 +50,7 @@ pub const BUNDLE: u16 = 0x0002;
 pub const WIFI_SCAN: u16 = 0x0003;
 pub const WIFI_SET: u16 = 0x0004;
 pub const STATE: u16 = 0x0005;
+pub const HELLO: u16 = 0x0006;
 
 /// The largest bundle the phone may send.
 const BUNDLE_MAX: usize = 8192;
@@ -57,6 +59,14 @@ const VALUE_MAX: usize = 512;
 /// `bundle` chunk header bits.
 const FIRST: u8 = 0x01;
 const LAST: u8 = 0x02;
+/// The app's nonce for `hello`: what the gateway signs, and nothing that
+/// could read as an option on the helper's command line.
+fn nonce_ok(v: &[u8]) -> bool {
+    (1..=64).contains(&v.len())
+        && v[0] != b'-'
+        && v.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))
+}
 
 pub fn uuid(n: u16) -> Uuid {
     let mut b = BASE;
@@ -144,6 +154,7 @@ struct Running {
     wifi_scan: u16,
     wifi_set: u16,
     state: u16,
+    hello: u16,
     adv: Option<u8>,
 }
 
@@ -269,6 +280,7 @@ impl Setup {
                     ch(WIFI_SCAN, &["read", "write", "notify"], Open, Open),
                     ch(WIFI_SET, &["write"], Never, Open),
                     ch(STATE, &["read", "notify"], Open, Never),
+                    ch(HELLO, &["read", "write", "notify"], Open, Open),
                 ],
             })
             .await?;
@@ -280,6 +292,7 @@ impl Setup {
             wifi_scan: v(2),
             wifi_set: v(3),
             state: v(4),
+            hello: v(5),
             adv: None,
         })
     }
@@ -334,6 +347,20 @@ impl Setup {
             if let Some(mut out) = helper(&self.cfg, &["wifi-scan", &max], None).await {
                 out.truncate(VALUE_MAX);
                 let _ = server.notify(r.wifi_scan, &out).await;
+            }
+            return;
+        } else if attribute == r.hello {
+            // A hello answers one nonce: never leave the last one to be read
+            // as the answer to this.
+            let _ = server.set(r.hello, &[]);
+            if !nonce_ok(&value) {
+                tracing::warn!("setup hello: not a nonce");
+                return;
+            }
+            let nonce = String::from_utf8_lossy(&value).into_owned();
+            if let Some(mut out) = helper(&self.cfg, &["hello", &nonce], None).await {
+                out.truncate(VALUE_MAX);
+                let _ = server.notify(r.hello, &out).await;
             }
             return;
         } else if attribute == r.wifi_set {
@@ -443,6 +470,15 @@ mod tests {
             }
         }
         assert_eq!(r, Err("bundle too long"));
+    }
+
+    #[test]
+    fn nonces() {
+        assert!(nonce_ok(b"1765100000.aB-9_x"));
+        assert!(!nonce_ok(b""));
+        assert!(!nonce_ok(b"-n"), "an option to the helper");
+        assert!(!nonce_ok(b"a'b"));
+        assert!(!nonce_ok(&[b'a'; 65]));
     }
 
     #[test]
