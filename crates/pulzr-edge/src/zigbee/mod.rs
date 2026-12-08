@@ -192,6 +192,29 @@ pub fn start(ctx: RadioCtx) -> Result<Arc<dyn RadioModule>> {
     Ok(module)
 }
 
+/// The radio's port, once the connection just dropped has let go of it. A
+/// dropped adapter's link task closes the port on its next turn, not at the
+/// drop, so a restore that reconnects at once (EmberZNet's restart after
+/// taking the backup's IEEE address, or Restore Anyway reading the dongle's
+/// own) found it still locked: Bench Opal, 8 Dec 2026, every time.
+async fn released<T, E, F, Fut>(mut open: F) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut tries = 0;
+    loop {
+        match open().await {
+            Err(e) if tries < 20 && e.to_string().contains("lock") => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            r => return r,
+        }
+    }
+}
+
 impl Zigbee {
     fn store_path(&self) -> PathBuf {
         self.ctx.file("devices.json")
@@ -221,7 +244,7 @@ impl Zigbee {
             return Ok(k);
         }
         let port = self.ctx.port.clone();
-        let found = zigbee_host::probe::probe_any(&port, 115_200)
+        let found = released(|| zigbee_host::probe::probe_any(&port, 115_200))
             .await
             .map_err(|e| refused(format!("the radio's port: {e}")))?;
         let id =
@@ -241,17 +264,25 @@ impl Zigbee {
         Ok(id.kind)
     }
 
+    async fn open(&self) -> std::io::Result<zigbee_host::port::Port> {
+        released(|| {
+            zigbee_host::port::open(
+                &self.ctx.port,
+                115_200,
+                zigbee_host::port::FlowControl::None,
+            )
+        })
+        .await
+    }
+
     async fn connect(
         &self,
     ) -> Result<(AnyAdapter, mpsc::UnboundedReceiver<AdapterEvent>), RadioError> {
         let kind = self.kind().await?;
-        let io = zigbee_host::port::open(
-            &self.ctx.port,
-            115_200,
-            zigbee_host::port::FlowControl::None,
-        )
-        .await
-        .map_err(|e| refused(format!("opening the radio's port: {e}")))?;
+        let io = self
+            .open()
+            .await
+            .map_err(|e| refused(format!("opening the radio's port: {e}")))?;
         AnyAdapter::connect(io, kind)
             .await
             .map_err(|e| refused(format!("the coordinator did not start: {e}")))
@@ -1077,13 +1108,7 @@ impl Zigbee {
 
     async fn dongle_ieee(&self) -> Result<Ieee, RadioError> {
         let kind = self.kind().await?;
-        let io = zigbee_host::port::open(
-            &self.ctx.port,
-            115_200,
-            zigbee_host::port::FlowControl::None,
-        )
-        .await
-        .map_err(|e| refused(e.to_string()))?;
+        let io = self.open().await.map_err(|e| refused(e.to_string()))?;
         zigbee_host::probe::probe_stream(io, kind)
             .await
             .ok()
@@ -1413,6 +1438,29 @@ impl RadioModule for Zigbee {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn waits_for_the_port_to_be_let_go() {
+        let tries = std::cell::Cell::new(0);
+        let r: Result<u8, String> = released(|| {
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move {
+                if n < 3 {
+                    Err("port I/O: Unable to acquire exclusive lock on serial port".into())
+                } else {
+                    Ok(7)
+                }
+            }
+        })
+        .await;
+        assert_eq!(r, Ok(7));
+        assert_eq!(tries.get(), 3);
+        // Anything else is not waited out.
+        let r: Result<u8, String> =
+            released(|| async { Err("No such file or directory".to_string()) }).await;
+        assert!(r.is_err());
+    }
 
     #[test]
     fn keys_and_energy() {
