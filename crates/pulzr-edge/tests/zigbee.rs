@@ -366,7 +366,14 @@ async fn a_backup_restores_onto_another_dongle() {
     )
     .await;
     old.wait("/state", |v| v["network"]["state"] == "up").await;
-    let backup = old.call("backup", json!({})).await["backup"].clone();
+    let mut backup = old.call("backup", json!({})).await["backup"].clone();
+    // A sleepy sensor on the default link key: in the backup's device list,
+    // in no key table (the SNZB on Bench Pi 3).
+    const SLEEPY: &str = "a4c13818f1feffff";
+    backup["zigbee"]["devices"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "ieee_address": SLEEPY, "nwk_address": "5e21", "is_child": true }));
     let counter = backup["zigbee"]["network_key"]["frame_counter"]
         .as_u64()
         .unwrap();
@@ -391,6 +398,14 @@ async fn a_backup_restores_onto_another_dongle() {
             .as_str()
             .map(|i| format!("zigbee:{i}"))
             .unwrap()
+    );
+    // Before it has rejoined, the restored network's backups still carry it,
+    // or a second move would lose it (Bench Opal, 9 Dec 2026).
+    let again = new.call("backup", json!({})).await["backup"].clone();
+    let devices = again["zigbee"]["devices"].as_array().unwrap();
+    assert!(
+        devices.iter().any(|d| d["ieee_address"] == SLEEPY),
+        "{devices:?}"
     );
 }
 

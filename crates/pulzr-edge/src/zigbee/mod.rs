@@ -1083,6 +1083,7 @@ impl Zigbee {
             "ext_pan_id": hex16(backup.extended_pan_id.0), "network_key": hex::encode(backup.network_key.key.0),
             "legacy": true, "install_codes_only": false,
         });
+        self.seed_devices(&backup)?;
         let mut file = self.ctx.load().map_err(|e| refused(e.to_string()))?;
         file["network"] = json!(network);
         file["zigbee"] = settings;
@@ -1117,6 +1118,26 @@ impl Zigbee {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// The backup's devices into the device store the host starts from. A
+    /// device on the default link key is in no key table, so until it rejoins
+    /// the host knows it only from here: without it, the restored network's
+    /// next backup left it out and a second move lost it (the SNZB, Bench
+    /// Opal, 9 Dec 2026). What it is comes back with its next interview.
+    fn seed_devices(&self, backup: &Backup) -> Result<(), RadioError> {
+        let path = self.store_path();
+        let mut devices = zigbee_host::store::load(&path).map_err(|e| refused(e.to_string()))?;
+        for d in &backup.devices {
+            if d.ieee_address != backup.coordinator_ieee {
+                devices.entry(d.ieee_address).or_insert_with(|| {
+                    let nwk = d.nwk_address.unwrap_or(0xFFFE);
+                    Device::new(d.ieee_address, nwk, now() as u64)
+                });
+            }
+        }
+        zigbee_host::store::write_atomic(&path, &zigbee_host::store::serialize(&devices))
+            .map_err(|e| refused(format!("writing the device store: {e}")))
     }
 
     async fn dongle_ieee(&self) -> Result<Ieee, RadioError> {
