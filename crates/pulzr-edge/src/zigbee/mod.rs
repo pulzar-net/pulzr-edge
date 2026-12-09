@@ -220,8 +220,16 @@ where
 }
 
 impl Zigbee {
+    /// `<radio>.devices`, not `.json`: everything that lists the radios takes
+    /// each `<radio>.json` in the folder for one, and 0.5.19's restore made
+    /// `<radio>.devices.json` show as a second, phantom radio (Bench Opal,
+    /// 9 Dec 2026). A store kept under the old name is moved, not lost.
     fn store_path(&self) -> PathBuf {
-        self.ctx.file("devices.json")
+        let path = self.ctx.file("devices");
+        if !path.exists() {
+            let _ = std::fs::rename(self.ctx.file("devices.json"), &path);
+        }
+        path
     }
 
     fn host(&self) -> Option<Host<AnyAdapter>> {

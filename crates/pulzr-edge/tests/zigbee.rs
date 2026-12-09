@@ -379,6 +379,15 @@ async fn a_backup_restores_onto_another_dongle() {
         .unwrap();
 
     let new = rig(SimNcp::Znp { product: 1 }).await;
+    // A device store under its 0.5.19 name, which every radio list took for
+    // a radio of its own: moved, and its device kept.
+    let radios = new._dir.path().join("radios");
+    let plug = zigbee_host::Device::new(PLUG, 0x1234, 0);
+    std::fs::write(
+        radios.join(format!("{RADIO}.devices.json")),
+        zigbee_host::store::serialize(&[(PLUG, plug)].into()),
+    )
+    .unwrap();
     let refused = new
         .module
         .call("restore", json!({ "network": "another", "backup": backup }))
@@ -407,6 +416,16 @@ async fn a_backup_restores_onto_another_dongle() {
         devices.iter().any(|d| d["ieee_address"] == SLEEPY),
         "{devices:?}"
     );
+    assert!(
+        devices.iter().any(|d| d["ieee_address"] == "00124b0000000003"),
+        "{devices:?}"
+    );
+    let json: Vec<_> = std::fs::read_dir(&radios)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|f| f.ends_with(".json"))
+        .collect();
+    assert_eq!(json, [format!("{RADIO}.json")]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
