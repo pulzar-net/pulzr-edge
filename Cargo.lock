@@ -946,7 +946,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-edge"
-version = "0.5.20"
+version = "0.5.21"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2417,7 +2417,7 @@ dependencies = [
  "tokio",
  "tokio-modbus",
  "tokio-serial",
- "toml",
+ "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
  "zigbee-bridge",
@@ -2434,7 +2434,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-probe"
-version = "0.5.20"
+version = "0.5.21"
 dependencies = [
  "jsonschema",
  "libc",
@@ -2449,7 +2449,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-protocol"
-version = "0.5.20"
+version = "0.5.21"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -3108,7 +3108,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3334,6 +3334,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "serde_spanned"
+version = "1.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
+dependencies = [
+ "serde_core",
 ]
 
 [[package]]
@@ -3580,7 +3589,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3765,9 +3774,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc1beb996b9d83529a9e75c17a1686767d148d70663143c7854d8b4a09ced362"
 dependencies = [
  "serde",
- "serde_spanned",
+ "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
  "toml_edit 0.22.27",
+]
+
+[[package]]
+name = "toml"
+version = "1.2.3+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "26b1f26e9485c1fa43ee89fe76e9f3fb9e2e52bb227f8594b4d687496b83d073"
+dependencies = [
+ "indexmap",
+ "serde_core",
+ "serde_spanned 1.1.3",
+ "toml_datetime 1.1.3+spec-1.1.0",
+ "toml_parser",
+ "toml_writer",
+ "winnow 1.0.5",
 ]
 
 [[package]]
@@ -3796,7 +3820,7 @@ checksum = "41fe8c660ae4257887cf66394862d21dbca4a6ddd26f04a3560410406a2f819a"
 dependencies = [
  "indexmap",
  "serde",
- "serde_spanned",
+ "serde_spanned 0.6.9",
  "toml_datetime 0.6.11",
  "toml_write",
  "winnow 0.7.15",
@@ -3816,9 +3840,9 @@ dependencies = [
 
 [[package]]
 name = "toml_parser"
-version = "1.1.5+spec-1.1.0"
+version = "1.1.7+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "baa693a8032d7e1cada7d0041e96126df243179ff061456783ac7f12bda4744c"
+checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow 1.0.5",
 ]
@@ -3828,6 +3852,12 @@ name = "toml_write"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d99f8c9a7727884afe522e9bd5edbfc91a3312b36a77b5fb8926e4c31a41801"
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tower"
@@ -4602,9 +4632,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-ash"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3473cf71fea9fe0fbf526d2f5b6a5c295621396c0f6d8cbe38fe0d725e33bcc0"
+checksum = "cc5a1f93c74d39cee8c9908e749a0b266b72d927d243db8ecff4daa4121f1416"
 dependencies = [
  "crc",
  "thiserror",
@@ -4614,9 +4644,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-bridge"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f96ccf148eba098e65eb75d5d9b73487c256a8b4408e236e205825fedc90f0a"
+checksum = "209d2c98b06b3d68bfe85cbaea6f507dcdad48668499ef3703e5a3955f7fdc47"
 dependencies = [
  "lexopt",
  "rumqttc",
@@ -4624,7 +4654,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "zigbee-host",
@@ -4635,9 +4665,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-deconz"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "486e1f9be61dab0856ae76a4fc84bf9d79e809de53a30e9d49dc0c7cb1db831e"
+checksum = "c3c0c1888aaaea87d17a5a0c1c34e3701b4d30471fb6e54533b1c432fa28d205"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4647,9 +4677,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-ezsp"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc2f0246cbbe4da24e20f7b224e486626a903f794c166b0905fffd128016ecc7"
+checksum = "3ad133de8574d5693ce5632e30999eeb9d476a560408ec0ccad300f0a90b281f"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4660,9 +4690,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-host"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f4c4547d7b0f10cc40972fad68f956c59f92ce5535ac8090596980d8713d1279"
+checksum = "60e1b7498574612c15b0553f0ce3b424c1df2912c89d9fd291515b10d05394ad"
 dependencies = [
  "aes",
  "crc",
@@ -4684,9 +4714,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-primitives"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dde501041b6360e2dc4dd19dfa1ccd368ff77673fdcd07de489d647457ac2b6f"
+checksum = "be981f831591c447eb6604180cf19d758e6a48601bc20d938515af0c27bb02b1"
 dependencies = [
  "serde",
  "thiserror",
@@ -4694,9 +4724,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-sim"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "886da9ab17e2f7ec63ceb6b858b58b13f3ca8ebb25739c6843858ad00af6b160"
+checksum = "3aa5c0bf29a0a3dea387a5f6b9c2a008bb0524afcd3bd4c55ed0bb02c644e661"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4713,22 +4743,22 @@ dependencies = [
 
 [[package]]
 name = "zigbee-zcl"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01eaeb9a73070c5e3fc42707d9103507987a07be9145e4b9b28a6fce3fe79b56"
+checksum = "a1c8f29d07cdc773fb040edbf6201df5a3772a22a51026984c1070296db2cf64"
 dependencies = [
  "half",
  "serde",
  "thiserror",
- "toml",
+ "toml 1.2.3+spec-1.1.0",
  "zigbee-primitives",
 ]
 
 [[package]]
 name = "zigbee-zdo"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce6113904d61814ad64dc290b4d30c288b5d2ab4913ce0f6c99c19b9a5e0769b"
+checksum = "3d99873c15adac79c51c389447175190c28e4962a93c7db264e6ab5dd4c8a27c"
 dependencies = [
  "serde",
  "thiserror",
@@ -4737,9 +4767,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-znp"
-version = "0.3.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5220ba4e5ce6cb66d131f92f05ab7d65d72a0c1e192091de96e25e9c98b7f710"
+checksum = "e17da729e5fb9431a925f7250acfbf657db7957be43d3826f2100be4cacf59c7"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4762,7 +4792,7 @@ dependencies = [
  "crc",
  "serde",
  "thiserror",
- "toml",
+ "toml 0.8.23",
 ]
 
 [[package]]

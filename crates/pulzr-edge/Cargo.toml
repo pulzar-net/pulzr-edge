@@ -71,11 +71,11 @@ tokio-serial = { version = "5", optional = true }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-zigbee-host = { version = "0.3", optional = true }
-zigbee-bridge = { version = "0.3", optional = true }
-zigbee-zcl = { version = "0.3", optional = true }
-zigbee-zdo = { version = "0.3", optional = true }
-zigbee-primitives = { version = "0.3", optional = true }
+zigbee-host = { version = "0.4.2", optional = true }
+zigbee-bridge = { version = "0.4.2", optional = true }
+zigbee-zcl = { version = "0.4.2", optional = true }
+zigbee-zdo = { version = "0.4.2", optional = true }
+zigbee-primitives = { version = "0.4.2", optional = true }
 zwave-host = { version = "0.2.1", optional = true }
 zwave-security = { version = "0.2.1", optional = true }
 zwave-serial = { version = "0.2.1", optional = true }
@@ -99,9 +99,9 @@ bluetooth-host = { version = "0.2", optional = true }
 [dev-dependencies]
 sha2 = "0.11"
 zwave-sim = { version = "0.2.1" }
-zigbee-sim = { version = "0.3" }
-zigbee-primitives = { version = "0.3" }
-zigbee-zcl = { version = "0.3" }
+zigbee-sim = { version = "0.4.2" }
+zigbee-primitives = { version = "0.4.2" }
+zigbee-zcl = { version = "0.4.2" }
 tokio = { version = "1", features = ["process", "io-util", "rt-multi-thread", "macros", "time", "sync"] }
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp", "rtu", "tcp-server"] }
 tempfile = "3"

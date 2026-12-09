@@ -489,6 +489,21 @@ fn a_port_something_has_open_is_not_probed() {
 }
 
 #[test]
+fn a_radio_a_module_was_started_on_is_in_use_before_it_opens_the_port() {
+    let f = Fixture::new();
+    f.tty(&zbt1("1-1.2"), 0, "ttyUSB0");
+    let bench = Bench::default().answering("ttyUSB0", ProbeKind::Ezsp, "7.4.4.0");
+    let id = by_path(&Run::new(&bench).scan(&f), "/dev/ttyUSB0")
+        .id
+        .clone();
+    let radios = f.root().join("etc/pulzr-edge/radios");
+    fs::create_dir_all(&radios).unwrap();
+    fs::write(radios.join(format!("{id}.json")), "{}").unwrap();
+    let r = Run::new(&bench).scan(&f);
+    assert_eq!(by_path(&r, "/dev/ttyUSB0").state, State::InUse);
+}
+
+#[test]
 fn a_modbus_adapter_is_never_probed_again_not_even_by_identify() {
     let f = Fixture::new();
     let rs485 = Usb::new("1-1.3", "1a86", "7523").product("USB Serial");

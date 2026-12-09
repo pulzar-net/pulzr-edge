@@ -417,7 +417,9 @@ async fn a_backup_restores_onto_another_dongle() {
         "{devices:?}"
     );
     assert!(
-        devices.iter().any(|d| d["ieee_address"] == "00124b0000000003"),
+        devices
+            .iter()
+            .any(|d| d["ieee_address"] == "00124b0000000003"),
         "{devices:?}"
     );
     let json: Vec<_> = std::fs::read_dir(&radios)
@@ -426,6 +428,37 @@ async fn a_backup_restores_onto_another_dongle() {
         .filter(|f| f.ends_with(".json"))
         .collect();
     assert_eq!(json, [format!("{RADIO}.json")]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_onto_an_ember_dongle_comes_up_through_its_reset() {
+    let mut old = rig(SimNcp::Ezsp { protocol: 13 }).await;
+    old.call(
+        "form",
+        json!({ "network": NETWORK, "channel": 20, "pan_id": "4343",
+                "ext_pan_id": "0102030405060709", "network_key": "22222222222222222222222222222222" }),
+    )
+    .await;
+    old.wait("/state", |v| v["network"]["state"] == "up").await;
+    let backup = old.call("backup", json!({})).await["backup"].clone();
+
+    // EmberZNet stores the restored frame counter only once it has resumed
+    // the network: the module reconnects (resets the NCP) and comes up.
+    let new = rig(SimNcp::Ezsp { protocol: 13 }).await;
+    let status = new
+        .call("restore", json!({ "network": NETWORK, "backup": backup }))
+        .await;
+    assert_eq!(status["state"], "up");
+    assert!(new.opens.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+    new.sim.advance_frame_counter(10_000);
+    let sent = new.sim.snapshot().network.unwrap().frame_counter;
+    let again = new.call("backup", json!({})).await["backup"].clone();
+    assert!(
+        again["zigbee"]["network_key"]["frame_counter"]
+            .as_u64()
+            .unwrap()
+            >= u64::from(sent)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -335,16 +335,17 @@ impl Zigbee {
             ..HostConfig::default()
         };
         let restoring = matches!(mode, StartMode::Restore(_));
-        let started = Host::start(adapter, events, mode.clone(), config.clone()).await;
-        let started = match (started, &mode) {
-            // EmberZNet took the backup's IEEE address: it applies after a
-            // reset, which a new connection does.
-            (Err(HostError::RestartRequired), StartMode::Restore(_)) => {
-                let (adapter, events) = self.connect().await?;
-                Host::start(adapter, events, mode, config).await
+        let mut started = Host::start(adapter, events, mode.clone(), config.clone()).await;
+        // A restore onto EmberZNet resets the NCP, which a new connection
+        // does, up to twice: once to take the backup's IEEE address, once so
+        // the stack stores the restored frame counter (zigbee-host 0.4.2).
+        for _ in 0..2 {
+            if !(restoring && matches!(started, Err(HostError::RestartRequired))) {
+                break;
             }
-            (r, _) => r,
-        };
+            let (adapter, events) = self.connect().await?;
+            started = Host::start(adapter, events, mode.clone(), config.clone()).await;
+        }
         let (host, rx) = started.map_err(|e| match e {
             HostError::NetworkMismatch { found } => refused(format!(
                 "the dongle already runs another network ({found}); leave it with erase first"

@@ -480,6 +480,20 @@ impl Context<'_> {
         let mut detected: Vec<Detected> = sysfs::serial_ports(self.root)
             .iter()
             .map(|p| self.serial(p))
+            .map(|mut d| {
+                // A radio module was started on it (its file in pulzr-edge's
+                // radios folder): the module's, port open yet or not. The
+                // boot scan runs before the module does, and reported a
+                // running network's dongle free (Bench Opal, 9 Dec 2026).
+                let module = self
+                    .root
+                    .join("etc/pulzr-edge/radios")
+                    .join(format!("{}.json", d.id));
+                if d.state == State::Free && module.exists() {
+                    d.state = State::InUse;
+                }
+                d
+            })
             .collect();
         detected.extend(sysfs::bluetooth(self.root).iter().map(|h| self.hci(h)));
         let lorawan_claimed = self.claimed.contains(&Protocol::Lorawan);
