@@ -162,6 +162,9 @@ pub struct RadioCtx {
     paths: Paths,
     /// Where device firmware may be fetched from (`[firmware]`).
     pub firmware: crate::config::FirmwareCfg,
+    /// The coordinator family pulzr-probe found on the port (`ezsp`, `znp`,
+    /// `deconz`), so the module need not probe it again.
+    pub ncp: Option<String>,
 }
 
 impl RadioCtx {
@@ -172,7 +175,14 @@ impl RadioCtx {
             out,
             paths,
             firmware: Default::default(),
+            ncp: None,
         }
+    }
+
+    /// The coordinator family pulzr-probe found on the port.
+    pub fn with_ncp(mut self, ncp: Option<String>) -> Self {
+        self.ncp = ncp;
+        self
     }
 
     /// The `[firmware]` hosts a module may fetch images from.
@@ -290,8 +300,10 @@ pub fn write_private(path: &Path, value: &Value) -> Result<()> {
 
 /// The radio's port from pulzr-probe's report: its device `path` for a USB or
 /// UART radio (the report's `port` is then where it is plugged in, "1-1.4"),
-/// `tcp://host:port` for one on the LAN, whose `path` is `host:port`.
-pub fn port_of(report: &Path, radio: &str) -> Result<String> {
+/// `tcp://host:port` for one on the LAN, whose `path` is `host:port`. With it
+/// the coordinator family pulzr-probe found there (`ezsp`), when a probe
+/// answered: what it only ships as is a guess.
+pub fn port_of(report: &Path, radio: &str) -> Result<(String, Option<String>)> {
     let text =
         std::fs::read_to_string(report).with_context(|| format!("reading {}", report.display()))?;
     let report: Value = serde_json::from_str(&text)?;
@@ -301,11 +313,15 @@ pub fn port_of(report: &Path, radio: &str) -> Result<String> {
         .flatten()
         .find(|r| r["id"] == radio)
         .with_context(|| format!("{radio} is not plugged in"))?;
-    match found["path"].as_str().or(found["port"].as_str()) {
-        Some(p) if found["bus"] == "lan" && !p.starts_with("tcp://") => Ok(format!("tcp://{p}")),
-        Some(p) => Ok(p.to_string()),
+    let ncp = (found["probe"] == "ok")
+        .then(|| found["ncp"].as_str().map(str::to_owned))
+        .flatten();
+    let port = match found["path"].as_str().or(found["port"].as_str()) {
+        Some(p) if found["bus"] == "lan" && !p.starts_with("tcp://") => format!("tcp://{p}"),
+        Some(p) => p.to_string(),
         None => bail!("{radio} has no port in pulzr-probe's report"),
-    }
+    };
+    Ok((port, ncp))
 }
 
 /// `pulzr-edge radio serve <radio id> <config>`: the module for the radio's
@@ -324,8 +340,8 @@ pub async fn serve(cfg: Config, radio: &str, paths: Paths) -> Result<()> {
         // procd's respawn gives up; the console says why.
         std::process::exit(3);
     };
-    let port = if radio == MATTER {
-        String::new()
+    let (port, ncp) = if radio == MATTER {
+        (String::new(), None)
     } else {
         port_of(&paths.probe_report, radio)?
     };
@@ -338,7 +354,9 @@ pub async fn serve(cfg: Config, radio: &str, paths: Paths) -> Result<()> {
     )?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), %radio, %protocol, %port, "pulzr-edge radio starting");
     let module = start(
-        RadioCtx::new(radio, &port, out.clone(), paths.clone()).with_firmware(cfg.firmware.clone()),
+        RadioCtx::new(radio, &port, out.clone(), paths.clone())
+            .with_firmware(cfg.firmware.clone())
+            .with_ncp(ncp),
     )?;
 
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);

@@ -157,9 +157,13 @@ pub struct Zigbee {
 /// names. Nothing is written to the radio until then.
 pub fn start(ctx: RadioCtx) -> Result<Arc<dyn RadioModule>> {
     let file = ctx.load()?;
+    // pulzr-probe's answer when the radio has none of its own yet: a probe
+    // here, minutes after it, is the slow way to learn the same thing, and on
+    // Bench Opal (8 Dec 2026) a probe that failed every time.
     let kind = file
         .get("ncp")
         .and_then(Value::as_str)
+        .or(ctx.ncp.as_deref())
         .and_then(|s| s.parse().ok());
     let module = Arc::new_cyclic(|me| Zigbee {
         me: me.clone(),
@@ -243,10 +247,19 @@ impl Zigbee {
         if let Some(k) = *self.kind.lock().unwrap() {
             return Ok(k);
         }
+        // Each family on its own wait: probe_any opens the port for the next
+        // while the last one's link task still holds it, and waiting on the
+        // whole of it started over at EZSP, 22 times in 24 s on Bench Opal.
         let port = self.ctx.port.clone();
-        let found = released(|| zigbee_host::probe::probe_any(&port, 115_200))
-            .await
-            .map_err(|e| refused(format!("the radio's port: {e}")))?;
+        let mut found = None;
+        for k in NcpKind::ALL {
+            found = released(|| zigbee_host::probe::probe(&port, k, 115_200))
+                .await
+                .map_err(|e| refused(format!("the radio's port: {e}")))?;
+            if found.is_some() {
+                break;
+            }
+        }
         let id =
             found.ok_or_else(|| refused("no Zigbee coordinator answered on the radio's port"))?;
         if !id.supported {

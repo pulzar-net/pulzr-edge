@@ -252,14 +252,18 @@ fn the_port_comes_from_pulzr_probes_report() {
     let report = dir.path().join("radios.json");
     std::fs::write(
         &report,
-        json!({ "detected": [ { "id": RADIO, "bus": "usb", "state": "in-use", "port": "1-1.4", "path": "/dev/ttyUSB1" },
-                         { "id": "lan-x", "bus": "lan", "path": "openca1.local:6638" } ] }).to_string(),
+        json!({ "detected": [ { "id": RADIO, "bus": "usb", "state": "in-use", "port": "1-1.4", "path": "/dev/ttyUSB1", "ncp": "ezsp", "probe": "ok" },
+                         { "id": "lan-x", "bus": "lan", "path": "openca1.local:6638", "ncp": "znp" } ] }).to_string(),
     )
     .unwrap();
-    assert_eq!(port_of(&report, RADIO).unwrap(), "/dev/ttyUSB1");
+    assert_eq!(
+        port_of(&report, RADIO).unwrap(),
+        ("/dev/ttyUSB1".into(), Some("ezsp".into()))
+    );
+    // Not probed: the NCP it ships as is only a guess.
     assert_eq!(
         port_of(&report, "lan-x").unwrap(),
-        "tcp://openca1.local:6638"
+        ("tcp://openca1.local:6638".into(), None)
     );
     assert!(port_of(&report, "usb-gone").is_err());
 }

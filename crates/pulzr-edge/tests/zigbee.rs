@@ -24,10 +24,17 @@ struct Rig {
     module: std::sync::Arc<dyn RadioModule>,
     out: Outbox,
     seen: Vec<(String, Value)>,
+    /// Connections the simulator has taken: one per open of the port.
+    opens: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
 async fn rig(ncp: SimNcp) -> Rig {
+    rig_with(ncp, None).await
+}
+
+/// `found`: the coordinator family pulzr-probe reported for the port.
+async fn rig_with(ncp: SimNcp, found: Option<&str>) -> Rig {
     let sim = Simulator::new(SimConfig {
         ncp,
         devices: vec![
@@ -39,8 +46,11 @@ async fn rig(ncp: SimNcp) -> Rig {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let s = sim.clone();
+    let opens = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let o = opens.clone();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
+            o.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let _ = s.serve(stream).await;
         }
     });
@@ -65,11 +75,11 @@ async fn rig(ncp: SimNcp) -> Rig {
         4 << 20,
     )
     .unwrap();
-    let ctx = RadioCtx::new(RADIO, &port, out.clone(), paths).with_firmware(
-        pulzr_edge::config::FirmwareCfg {
+    let ctx = RadioCtx::new(RADIO, &port, out.clone(), paths)
+        .with_firmware(pulzr_edge::config::FirmwareCfg {
             hosts: vec!["assets.example".into()],
-        },
-    );
+        })
+        .with_ncp(found.map(str::to_owned));
     let factory = pulzr_edge::radio::factory("zigbee").expect("a zigbee module in this build");
     let module = factory(ctx).unwrap();
     Rig {
@@ -77,6 +87,7 @@ async fn rig(ncp: SimNcp) -> Rig {
         module,
         out,
         seen: Vec::new(),
+        opens,
         _dir: dir,
     }
 }
@@ -327,6 +338,22 @@ async fn zigbee_module_on_zstack() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn zigbee_module_on_deconz() {
     end_to_end(SimNcp::Deconz, "deconz").await;
+}
+
+/// What pulzr-probe found is not probed for again: the port is opened once,
+/// to run the coordinator. Bench Opal's restore never got that far: the
+/// module's own probe failed where pulzr-probe's had answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reported_coordinator_is_not_probed_again() {
+    let reported = rig_with(SimNcp::Znp { product: 1 }, Some("znp")).await;
+    reported.call("scan", json!({ "seconds": 1 })).await;
+    assert_eq!(reported.opens.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // Unreported, each family is tried in turn: EZSP, then Z-Stack, which
+    // answers, then the connection.
+    let probed = rig(SimNcp::Znp { product: 1 }).await;
+    probed.call("scan", json!({ "seconds": 1 })).await;
+    assert_eq!(probed.opens.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
