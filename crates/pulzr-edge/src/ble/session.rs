@@ -10,6 +10,7 @@
 //! | `ble.notify` | `id`, `service`, `char`, `count`, `until_b64`, `timeout_ms` | `frames_b64` |
 //! | `ble.close` | `id` | none |
 //! | `ble.smp.upload`, `ble.smp.images` | see [`super::smp`] | |
+//! | `ble.subscribe`, `ble.unsubscribe` | see [`super::stream`] | |
 //!
 //! Each intent is its own `cmd`, sent to the device's `ble:` key in the
 //! order the codec gave them, as `ip.*` requests are. `id` is a device's
@@ -32,6 +33,9 @@
 //!   device, and the round is the next executor's (a phone carried to it).
 //! - A device this gateway has not heard, cannot reach, or lost answers
 //!   `failed undeliverable`, which hands the round to the next executor.
+//! - A device heard only non-connectable for a while (it advertises so while
+//!   another central, a phone, holds its one connection) answers `failed
+//!   busy` at once rather than timing out a connect: try again later.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -69,7 +73,7 @@ const DEFAULT_WAIT_MS: u64 = 5_000;
 /// Intents waiting per device before more are refused as busy.
 const QUEUE: usize = 32;
 
-pub const OPS: [&str; 7] = [
+pub const OPS: [&str; 9] = [
     "ble.scan",
     "ble.write",
     "ble.read",
@@ -77,6 +81,8 @@ pub const OPS: [&str; 7] = [
     "ble.close",
     "ble.smp.upload",
     "ble.smp.images",
+    "ble.subscribe",
+    "ble.unsubscribe",
 ];
 
 pub struct Job {
@@ -126,6 +132,9 @@ pub(super) fn undeliverable(d: impl Into<String>) -> Fail {
 }
 pub(super) fn error(d: impl Into<String>) -> Fail {
     ("failed", "error", d.into())
+}
+pub(super) fn busy(d: impl Into<String>) -> Fail {
+    ("failed", "busy", d.into())
 }
 
 fn b64e(b: &[u8]) -> String {
@@ -260,6 +269,8 @@ pub(super) struct Held {
     chars: HashMap<(Uuid, Uuid), Characteristic>,
     subscribed: HashSet<u16>,
     pub(super) frames: HashMap<u16, VecDeque<Vec<u8>>>,
+    /// Characteristics being streamed (`ble.subscribe`), by value handle.
+    pub(super) streams: HashMap<u16, super::stream::Stream>,
     pub(super) lost: bool,
 }
 
@@ -279,6 +290,9 @@ impl Held {
 
     pub(super) fn event(&mut self, e: ConnEvent) {
         match e {
+            ConnEvent::Notification { handle, value, .. } if self.streams.contains_key(&handle) => {
+                self.streams.get_mut(&handle).expect("checked").push(&value);
+            }
             ConnEvent::Notification { handle, value, .. } if self.subscribed.contains(&handle) => {
                 self.frames.entry(handle).or_default().push_back(value);
             }
@@ -307,6 +321,22 @@ impl Held {
         )))
     }
 
+    /// Notifications off for a handle `subscribe` turned on.
+    pub(super) async fn unsubscribe(&mut self, handle: u16) {
+        if !self.subscribed.remove(&handle) {
+            return;
+        }
+        self.frames.remove(&handle);
+        let ch = self
+            .chars
+            .values()
+            .find(|c| c.value_handle == handle)
+            .cloned();
+        if let Some(ch) = ch {
+            let _ = self.conn.gatt().subscribe(&ch, false, false).await;
+        }
+    }
+
     pub(super) async fn subscribe(&mut self, service: Uuid, c: Uuid) -> Result<u16, Fail> {
         let ch = self.char(service, c).await?;
         if self.subscribed.insert(ch.value_handle) {
@@ -323,6 +353,29 @@ async fn worker(router: Arc<Router>, out: Outbox, target: String, mut rx: mpsc::
     let mut held: Option<Held> = None;
     let mut waiting: VecDeque<Job> = VecDeque::new();
     loop {
+        // While a stream runs: its batches, and no idle close.
+        while waiting.is_empty() && held.as_ref().is_some_and(|h| !h.streams.is_empty()) {
+            let h = held.as_mut().expect("checked");
+            tokio::select! {
+                j = rx.recv() => match j {
+                    Some(j) => waiting.push_back(j),
+                    None => break,
+                },
+                e = h.events.recv() => match e {
+                    Ok(e) => h.event(e),
+                    Err(broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(dropped = n, "Bluetooth notifications dropped");
+                    }
+                    Err(_) => h.lost = true,
+                },
+                _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+            super::stream::service(&out, &target, &mut held, None).await;
+            if held.as_ref().is_some_and(|h| h.lost) {
+                held = None;
+                router.released(&target);
+            }
+        }
         if waiting.is_empty() {
             match tokio::time::timeout(IDLE, rx.recv()).await {
                 Ok(Some(j)) => waiting.push_back(j),
@@ -348,13 +401,23 @@ async fn worker(router: Arc<Router>, out: Outbox, target: String, mut rx: mpsc::
             out.cmd_res(&job.key, &job.id, "failed", Some("expired"), None, None);
             continue;
         }
+        let had = held.is_some();
         let r = if job.name.starts_with("ble.smp.") {
             super::smp::run(&router, &out, &target, &mut held, &job).await
+        } else if job.name.ends_with("subscribe") {
+            super::stream::run(&router, &out, &target, &mut held, &job).await
         } else {
+            if job.name == "ble.close" {
+                super::stream::service(&out, &target, &mut held, Some("closed")).await;
+            }
             run(&router, &target, &mut held, &job, &mut waiting, &mut rx).await
         };
+        super::stream::service(&out, &target, &mut held, None).await;
         if held.as_ref().is_some_and(|h| h.lost) {
             held = None;
+        }
+        if had && held.is_none() {
+            router.released(&target);
         }
         match r {
             Ok(data) => out.cmd_res(&job.key, &job.id, "ok", None, None, data),
@@ -363,6 +426,7 @@ async fn worker(router: Arc<Router>, out: Outbox, target: String, mut rx: mpsc::
     }
     if let Some(h) = held {
         let _ = h.conn.disconnect().await;
+        router.released(&target);
     }
 }
 
@@ -490,9 +554,17 @@ pub(super) async fn connect<'h>(
         return Err(undeliverable("the device disconnected"));
     }
     if held.is_none() {
-        let address = router
-            .address(target)
-            .ok_or_else(|| undeliverable("not heard connectable by this gateway"))?;
+        let address = match router.reach(target) {
+            super::commands::Reach::At(a) => a,
+            // Its one connection is taken (a phone, another gateway): the
+            // 25 s connect would only time out. `busy` costs no attempt.
+            super::commands::Reach::Held => {
+                return Err(busy("the device is connected to another central now"))
+            }
+            super::commands::Reach::Unheard => {
+                return Err(undeliverable("not heard connectable by this gateway"))
+            }
+        };
         let host = router
             .host_only()
             .ok_or_else(|| undeliverable("the Bluetooth controller is not up"))?;
@@ -520,6 +592,7 @@ pub(super) async fn connect<'h>(
             chars: HashMap::new(),
             subscribed: HashSet::new(),
             frames: HashMap::new(),
+            streams: HashMap::new(),
             lost: false,
         });
     }

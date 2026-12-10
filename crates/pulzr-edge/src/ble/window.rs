@@ -1,5 +1,12 @@
 //! One interval's advertisements, folded to one entry per device: the
 //! latest data and the best signal heard, as `pulzr-ble` has always sent.
+//!
+//! A device admitted by its whole address (one registered by MAC, such as an
+//! S7 counter) does not wait for the interval: new data is sent [`SETTLE`]
+//! after it changed (time for the scan response to follow the advert), at
+//! most once per [`MIN_GAP`]. A count that rose is in Pulzr within a second,
+//! not ten. Devices admitted by a prefix (a beacon maker's OUI) keep the
+//! interval: a beacon that rotates its frames would change on every advert.
 
 use std::collections::HashMap;
 
@@ -7,6 +14,10 @@ use bluetooth_host::{Address, Report};
 
 /// Devices remembered per interval; past this, new devices wait for the next.
 const MAX_DEVICES: usize = 4096;
+/// How long a changed device waits for the rest of its advertising event.
+pub const SETTLE: f64 = 0.3;
+/// The least time between two changes sent for one device, seconds.
+pub const MIN_GAP: f64 = 1.0;
 
 /// What one device sent during an interval.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +46,15 @@ impl Heard {
     pub fn device(&self) -> Address {
         self.identity.unwrap_or(self.address)
     }
+
+    /// The advertising data and scan response, as sent.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut b = self.data.clone();
+        if let Some(r) = &self.scan_response {
+            b.extend_from_slice(r);
+        }
+        b
+    }
 }
 
 fn kind(r: &Report) -> &'static str {
@@ -55,6 +75,11 @@ pub struct Window {
     min_rssi: i8,
     heard: HashMap<Address, Heard>,
     dropped: u64,
+    /// What was last sent for each device admitted by its whole address,
+    /// and when.
+    sent: HashMap<Address, (Vec<u8>, f64)>,
+    /// Those whose new data goes out at the time given.
+    due: HashMap<Address, f64>,
 }
 
 impl Window {
@@ -66,7 +91,15 @@ impl Window {
             min_rssi,
             heard: HashMap::new(),
             dropped: 0,
+            sent: HashMap::new(),
+            due: HashMap::new(),
         }
+    }
+
+    /// Admitted by a whole address (6 bytes), not by a prefix.
+    fn registered(&self, a: &Address) -> bool {
+        let msb: Vec<u8> = a.bytes.iter().rev().copied().collect();
+        self.prefixes.iter().any(|p| p.len() == 6 && *p == msb)
     }
 
     fn admitted(&self, a: &Address) -> bool {
@@ -90,6 +123,7 @@ impl Window {
             return;
         }
         let kind = kind(r);
+        let reg = self.registered(&r.address) || r.identity.is_some_and(|i| self.registered(&i));
         let h = self.heard.entry(device).or_insert_with(|| Heard {
             address: r.address,
             identity: r.identity,
@@ -110,6 +144,48 @@ impl Window {
         h.tx_power = r.tx_power.or(h.tx_power);
         h.kind = kind;
         h.ts = ts;
+        if reg && !self.due.contains_key(&device) {
+            let bytes = h.bytes();
+            match self.sent.get(&device) {
+                Some((b, _)) if *b == bytes => {}
+                Some((_, at)) => {
+                    self.due.insert(device, (ts + SETTLE).max(at + MIN_GAP));
+                }
+                None => {
+                    self.due.insert(device, ts + SETTLE);
+                }
+            }
+        }
+    }
+
+    /// Changed devices whose time has come.
+    pub fn drain_due(&mut self, now: f64) -> Vec<Heard> {
+        let ready: Vec<Address> = self
+            .due
+            .iter()
+            .filter(|(_, t)| **t <= now)
+            .map(|(a, _)| *a)
+            .collect();
+        let v: Vec<Heard> = ready
+            .iter()
+            .filter_map(|a| {
+                self.due.remove(a);
+                self.heard.remove(a)
+            })
+            .collect();
+        self.mark_sent(&v, now);
+        v
+    }
+
+    fn mark_sent(&mut self, v: &[Heard], now: f64) {
+        for h in v {
+            if self.sent.len() >= MAX_DEVICES && !self.sent.contains_key(&h.device()) {
+                self.sent.clear(); // ponytail: forgets all at the cap; worst case one early send each
+            }
+            if self.registered(&h.device()) || self.registered(&h.address) {
+                self.sent.insert(h.device(), (h.bytes(), now));
+            }
+        }
     }
 
     /// The interval's devices; starts the next interval.
@@ -123,6 +199,9 @@ impl Window {
         }
         let mut v: Vec<Heard> = self.heard.drain().map(|(_, h)| h).collect();
         v.sort_by_key(Heard::device);
+        self.due.clear();
+        let now = v.iter().map(|h| h.ts).fold(0.0, f64::max);
+        self.mark_sent(&v, now);
         v
     }
 }
@@ -167,5 +246,34 @@ mod tests {
         assert_eq!((v[0].data.clone(), v[0].rssi, v[0].ts), (vec![3], -60, 3.0));
         assert_eq!(v[0].kind, "adv_nonconn_ind");
         assert!(w.drain().is_empty(), "a new interval starts empty");
+    }
+
+    #[test]
+    fn a_registered_device_is_sent_when_it_changes() {
+        let mut w = Window::new(
+            vec![vec![0xbc, 0x57, 0x29], hex::decode("E1D57DEB7A76").unwrap()],
+            -100,
+        );
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[1]), 10.0);
+        w.add(&report("BC:57:29:00:00:01", -70, &[1]), 10.0);
+        assert!(w.drain_due(10.2).is_empty(), "waits for the scan response");
+        let v = w.drain_due(10.3);
+        assert_eq!(
+            v.len(),
+            1,
+            "a first sighting goes at once; the beacon waits"
+        );
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[1]), 10.5);
+        assert!(
+            w.drain_due(20.0).is_empty(),
+            "the same bytes are not a change"
+        );
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[2]), 10.6);
+        assert!(w.drain_due(11.0).is_empty(), "at most one change a second");
+        assert_eq!(w.drain_due(11.3)[0].data, vec![2]);
+        let rest = w.drain();
+        assert_eq!(rest.len(), 1, "the beacon keeps the interval");
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[2]), 21.0);
+        assert!(w.drain_due(30.0).is_empty());
     }
 }

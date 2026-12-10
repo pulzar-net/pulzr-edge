@@ -20,6 +20,7 @@ pub mod commands;
 pub mod session;
 pub mod setup;
 pub mod smp;
+pub mod stream;
 pub mod window;
 
 use std::path::PathBuf;
@@ -299,6 +300,9 @@ async fn session(
     let mut window = Window::new(cfg.prefixes(), cfg.min_rssi);
     let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Registered devices' changes, sent as soon as they settle.
+    let mut soon = tokio::time::interval(Duration::from_millis(100));
+    soon.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let via = out.via();
     loop {
         tokio::select! {
@@ -308,6 +312,11 @@ async fn session(
                 return None;
             }
             _ = tick.tick() => flush(&mut window, out, &via, cfg.parsed),
+            _ = soon.tick() => {
+                for h in window.drain_due(now()) {
+                    out.up_body(&key_for(&h.device()), up_body(&h, via.as_str(), cfg.parsed));
+                }
+            }
             e = events.recv() => match e {
                 Ok(HostEvent::Advertisement(r)) => {
                     router.heard(&r);

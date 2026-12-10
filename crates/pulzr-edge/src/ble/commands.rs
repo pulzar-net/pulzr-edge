@@ -45,9 +45,25 @@ struct Attached {
 struct Seen {
     address: Address,
     connectable: bool,
+    /// When it last advertised connectable.
+    connectable_at: Option<Instant>,
     rssi: i8,
     data: Vec<u8>,
     at: Instant,
+}
+
+/// Heard advertising, but only non-connectable for this long since it last
+/// advertised connectable: another central (a phone) holds its one
+/// connection. Longer than a beacon's rotation between connectable and
+/// non-connectable slots.
+const HELD_AFTER: Duration = Duration::from_secs(5);
+
+/// Where a device can be connected to.
+pub(super) enum Reach {
+    At(Address),
+    /// Connected to another central now: try again later.
+    Held,
+    Unheard,
 }
 
 /// Answers the `ble:` keys' intents.
@@ -166,6 +182,11 @@ impl Router {
         }
         let mut s = self.seen.lock().unwrap();
         let connectable = r.connectable || s.get(&key).is_some_and(|x| x.connectable);
+        let connectable_at = if r.connectable {
+            Some(Instant::now())
+        } else {
+            s.get(&key).and_then(|x| x.connectable_at)
+        };
         if !s.contains_key(&key) && s.len() >= SEEN {
             // ponytail: O(n) over SEEN on each newcomer once full; an LRU if it ever shows in a profile.
             if let Some(old) = s.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone()) {
@@ -177,6 +198,7 @@ impl Router {
             Seen {
                 address: r.address,
                 connectable,
+                connectable_at,
                 rssi: r.rssi,
                 data,
                 at: Instant::now(),
@@ -184,14 +206,24 @@ impl Router {
         );
     }
 
-    /// Where to connect to a device heard connectable.
-    pub(super) fn address(&self, key: &str) -> Option<Address> {
-        self.seen
-            .lock()
-            .unwrap()
-            .get(key)
-            .filter(|s| s.connectable)
-            .map(|s| s.address)
+    /// This gateway let go of a device's connection: it advertised
+    /// non-connectable because of us, not another central.
+    pub(super) fn released(&self, key: &str) {
+        if let Some(s) = self.seen.lock().unwrap().get_mut(key) {
+            s.connectable_at = Some(Instant::now());
+        }
+    }
+
+    /// Where to connect to a device, or why not.
+    pub(super) fn reach(&self, key: &str) -> Reach {
+        let seen = self.seen.lock().unwrap();
+        let Some(s) = seen.get(key).filter(|s| s.connectable) else {
+            return Reach::Unheard;
+        };
+        match s.connectable_at {
+            Some(c) if s.at.saturating_duration_since(c) >= HELD_AFTER => Reach::Held,
+            _ => Reach::At(s.address),
+        }
     }
 
     /// Devices heard within `window` that `want` takes, strongest first, as `ble.scan` answers them.
@@ -384,15 +416,28 @@ impl Router {
                 )
             }
         };
-        let Some(address) = self.address(&key) else {
-            return out.cmd_res(
-                &key,
-                &id,
-                "failed",
-                Some("undeliverable"),
-                Some("not heard connectable by this gateway"),
-                None,
-            );
+        let address = match self.reach(&key) {
+            Reach::At(a) => a,
+            Reach::Held => {
+                return out.cmd_res(
+                    &key,
+                    &id,
+                    "failed",
+                    Some("busy"),
+                    Some("the device is connected to another central now"),
+                    None,
+                )
+            }
+            Reach::Unheard => {
+                return out.cmd_res(
+                    &key,
+                    &id,
+                    "failed",
+                    Some("undeliverable"),
+                    Some("not heard connectable by this gateway"),
+                    None,
+                )
+            }
         };
         out.cmd_res(&key, &id, "queued", None, None, None);
         let me = self.clone();
@@ -532,5 +577,53 @@ impl crate::mqtt::Dispatch for Arc<Router> {
                 _ => tracing::warn!(topic, error = %e, "command without a usable id"),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(connectable: bool) -> Report {
+        Report {
+            address: "E1:D5:7D:EB:7A:76".parse().unwrap(),
+            identity: None,
+            rssi: -60,
+            tx_power: None,
+            primary_phy: bluetooth_host::Phy::Le1m,
+            secondary_phy: None,
+            sid: None,
+            periodic_interval: None,
+            connectable,
+            scannable: true,
+            directed: false,
+            legacy: true,
+            direct_address: None,
+            data: vec![2, 1, 6],
+            scan_response: None,
+            truncated: false,
+            time: std::time::SystemTime::now(),
+        }
+    }
+
+    #[test]
+    fn a_device_advertising_non_connectable_for_a_while_is_held() {
+        let r = Router::new(true);
+        let key = "ble:e1d57dfffeeb7a76";
+        assert!(matches!(r.reach(key), Reach::Unheard));
+        r.heard(&report(false));
+        assert!(matches!(r.reach(key), Reach::Unheard), "never connectable");
+        r.heard(&report(true));
+        r.heard(&report(false));
+        assert!(
+            matches!(r.reach(key), Reach::At(_)),
+            "a beacon's other slot"
+        );
+        r.seen.lock().unwrap().get_mut(key).unwrap().connectable_at =
+            Some(Instant::now() - HELD_AFTER);
+        r.heard(&report(false));
+        assert!(matches!(r.reach(key), Reach::Held), "a phone holds it");
+        r.heard(&report(true));
+        assert!(matches!(r.reach(key), Reach::At(_)), "let go");
     }
 }
