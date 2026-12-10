@@ -289,15 +289,23 @@ async fn session(
     stop: &mut watch::Receiver<bool>,
 ) -> Option<String> {
     let mut events = host.events();
-    let scan = ScanConfig {
-        active: cfg.active,
+    let mut admit = router.admitted();
+    let mut active = admit.borrow().active.unwrap_or(cfg.active);
+    let scan = |active| ScanConfig {
+        active,
         dedup: bluetooth_host::Dedup::Off,
         ..ScanConfig::default()
     };
-    if let Err(e) = host.start_scan(scan).await {
+    if let Err(e) = host.start_scan(scan(active)).await {
         return Some(format!("starting the scan: {e}"));
     }
-    let mut window = Window::new(cfg.prefixes(), cfg.min_rssi);
+    let prefixes = if cfg.admit_all {
+        Vec::new()
+    } else {
+        cfg.prefixes()
+    };
+    let mut window = Window::new(prefixes.clone(), cfg.min_rssi);
+    window.register(&admit.borrow_and_update().macs, &prefixes);
     let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Registered devices' changes, sent as soon as they settle.
@@ -312,6 +320,19 @@ async fn session(
                 return None;
             }
             _ = tick.tick() => flush(&mut window, out, &via, cfg.parsed),
+            Ok(()) = admit.changed() => {
+                let a = admit.borrow_and_update().clone();
+                window.register(&a.macs, &prefixes);
+                let now_active = a.active.unwrap_or(cfg.active);
+                tracing::info!(registered = a.macs.len(), active = now_active, "Pulzr's registered devices");
+                if now_active != active {
+                    active = now_active;
+                    let _ = host.stop_scan().await;
+                    if let Err(e) = host.start_scan(scan(active)).await {
+                        return Some(format!("restarting the scan: {e}"));
+                    }
+                }
+            }
             _ = soon.tick() => {
                 for h in window.drain_due(now()) {
                     out.up_body(&key_for(&h.device()), up_body(&h, via.as_str(), cfg.parsed));

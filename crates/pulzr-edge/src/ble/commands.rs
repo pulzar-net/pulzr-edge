@@ -7,6 +7,13 @@
 //! | a device's `ble:` key | `gatt.write` | `characteristic`, `value` (base64), `service`, `response` (default true), `secure` | `delivered`, `ok` |
 //! | the controller's `ble:` key | `ble.advertise` | `data`, `scan_response` (base64 AD structures), `interval_ms`, `connectable`, `legacy` | `ok {set}` |
 //! | the controller's `ble:` key | `ble.advertise.stop` | `set` | `ok` |
+//! | the controller's `ble:` key | `ble.admit` | `macs` (12 hex each, the whole list), `active` | `ok {macs}` |
+//!
+//! `ble.admit` is Pulzr's list of the devices registered to this gateway's
+//! organization: admitted past the configured prefixes, sent as soon as they
+//! change, and (`active`) scanned with scan requests so their scan responses
+//! arrive. Applied at once, without a restart; held until the process ends,
+//! and Pulzr sends it again when the controller comes up.
 //!
 //! A device this gateway has not heard (in the last few thousand) answers
 //! `failed undeliverable`: another gateway may reach it. One GATT operation
@@ -82,6 +89,49 @@ pub struct Router {
     /// installed is kept.
     pub(super) firmware: crate::config::FirmwareCfg,
     pub(super) images: Option<std::path::PathBuf>,
+    /// The latest `ble.admit`.
+    admit: tokio::sync::watch::Sender<Admit>,
+}
+
+/// Pulzr's registered devices for this gateway (`ble.admit`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Admit {
+    pub macs: Vec<[u8; 6]>,
+    pub active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdmitParams {
+    macs: Vec<String>,
+    active: Option<bool>,
+}
+
+/// At most this many registered devices: a car park's worth, many times over.
+const MAX_ADMIT: usize = 4096;
+
+fn admit_params(p: Value) -> Result<Admit, String> {
+    let p: AdmitParams = serde_json::from_value(p).map_err(|e| e.to_string())?;
+    if p.macs.len() > MAX_ADMIT {
+        return Err(format!("at most {MAX_ADMIT} macs"));
+    }
+    let mut macs = p
+        .macs
+        .iter()
+        .map(|m| {
+            let h: String = m.chars().filter(|c| *c != ':' && *c != '-').collect();
+            hex::decode(&h)
+                .ok()
+                .and_then(|b| <[u8; 6]>::try_from(b.as_slice()).ok())
+                .ok_or_else(|| format!("{m:?} is not a MAC address"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    macs.sort_unstable();
+    macs.dedup();
+    Ok(Admit {
+        macs,
+        active: p.active,
+    })
 }
 
 #[derive(Deserialize)]
@@ -147,7 +197,13 @@ impl Router {
             smp_upload: tokio::sync::Mutex::new(()),
             firmware: Default::default(),
             images: None,
+            admit: tokio::sync::watch::channel(Admit::default()).0,
         }
+    }
+
+    /// Pulzr's registered devices, as they change.
+    pub fn admitted(&self) -> tokio::sync::watch::Receiver<Admit> {
+        self.admit.subscribe()
     }
 
     /// The `[firmware]` hosts `ble.smp.upload` fetches from, and the
@@ -377,9 +433,23 @@ impl Router {
                         }
                     });
                 }
+                "ble.admit" => match admit_params(params) {
+                    Ok(a) => {
+                        let n = a.macs.len();
+                        self.admit.send_if_modified(|was| {
+                            let changed = *was != a;
+                            *was = a;
+                            changed
+                        });
+                        let mut d = Map::new();
+                        d.insert("macs".into(), json!(n));
+                        out.cmd_res(&key, &id, "ok", None, None, Some(d));
+                    }
+                    Err(e) => refuse("invalid", &e),
+                },
                 _ => refuse(
                     "unknown",
-                    "the controller takes ble.advertise and ble.advertise.stop",
+                    "the controller takes ble.advertise, ble.advertise.stop and ble.admit",
                 ),
             }
             return;
@@ -604,6 +674,18 @@ mod tests {
             truncated: false,
             time: std::time::SystemTime::now(),
         }
+    }
+
+    #[test]
+    fn admit_lists_parse() {
+        let a = admit_params(
+            json!({"macs": ["E1:D5:7D:EB:7A:76", "e1d57deb7a76", "c0ffee000001"], "active": true}),
+        )
+        .unwrap();
+        assert_eq!(a.macs.len(), 2, "sorted, deduplicated");
+        assert_eq!(a.active, Some(true));
+        assert!(admit_params(json!({"macs": ["e1d57deb7a"]})).is_err());
+        assert!(admit_params(json!({"macs": [], "oui": []})).is_err());
     }
 
     #[test]

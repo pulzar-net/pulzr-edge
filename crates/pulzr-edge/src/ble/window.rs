@@ -72,6 +72,9 @@ fn kind(r: &Report) -> &'static str {
 /// The current interval.
 pub struct Window {
     prefixes: Vec<Vec<u8>>,
+    /// Whole addresses (MSB first): admitted even past `prefixes`, and sent
+    /// as soon as they change.
+    registered: std::collections::HashSet<[u8; 6]>,
     min_rssi: i8,
     heard: HashMap<Address, Heard>,
     dropped: u64,
@@ -87,6 +90,10 @@ impl Window {
     /// `prefixes` (most significant byte first); none admits all.
     pub fn new(prefixes: Vec<Vec<u8>>, min_rssi: i8) -> Self {
         Window {
+            registered: prefixes
+                .iter()
+                .filter_map(|p| <[u8; 6]>::try_from(p.as_slice()).ok())
+                .collect(),
             prefixes,
             min_rssi,
             heard: HashMap::new(),
@@ -96,14 +103,30 @@ impl Window {
         }
     }
 
-    /// Admitted by a whole address (6 bytes), not by a prefix.
+    /// Registered by its whole address, not admitted by a prefix.
     fn registered(&self, a: &Address) -> bool {
-        let msb: Vec<u8> = a.bytes.iter().rev().copied().collect();
-        self.prefixes.iter().any(|p| p.len() == 6 && *p == msb)
+        let mut msb = a.bytes;
+        msb.reverse();
+        self.registered.contains(&msb)
+    }
+
+    /// The devices Pulzr says are registered (`ble.admit`), on top of the
+    /// configured prefixes.
+    pub fn register(&mut self, macs: &[[u8; 6]], prefixes: &[Vec<u8>]) {
+        self.registered = prefixes
+            .iter()
+            .filter_map(|p| <[u8; 6]>::try_from(p.as_slice()).ok())
+            .chain(macs.iter().copied())
+            .collect();
+        self.sent.retain(|a, _| {
+            let mut msb = a.bytes;
+            msb.reverse();
+            macs.contains(&msb) || prefixes.iter().any(|p| p.as_slice() == msb)
+        });
     }
 
     fn admitted(&self, a: &Address) -> bool {
-        if self.prefixes.is_empty() {
+        if self.prefixes.is_empty() || self.registered(a) {
             return true;
         }
         let msb: Vec<u8> = a.bytes.iter().rev().copied().collect();
@@ -275,5 +298,19 @@ mod tests {
         assert_eq!(rest.len(), 1, "the beacon keeps the interval");
         w.add(&report("E1:D5:7D:EB:7A:76", -70, &[2]), 21.0);
         assert!(w.drain_due(30.0).is_empty());
+    }
+
+    #[test]
+    fn pulzr_registers_devices_past_the_prefixes() {
+        let oui = vec![vec![0xbc, 0x57, 0x29]];
+        let mut w = Window::new(oui.clone(), -100);
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[1]), 1.0);
+        assert!(w.drain().is_empty(), "not admitted yet");
+        w.register(&[[0xe1, 0xd5, 0x7d, 0xeb, 0x7a, 0x76]], &oui);
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[1]), 2.0);
+        assert_eq!(w.drain_due(2.3).len(), 1, "admitted, and sent at once");
+        w.register(&[], &oui);
+        w.add(&report("E1:D5:7D:EB:7A:76", -70, &[1]), 3.0);
+        assert!(w.drain().is_empty(), "removed");
     }
 }
