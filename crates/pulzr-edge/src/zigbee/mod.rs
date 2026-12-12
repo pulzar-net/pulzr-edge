@@ -226,9 +226,7 @@ impl Zigbee {
     /// 9 Dec 2026). A store kept under the old name is moved, not lost.
     fn store_path(&self) -> PathBuf {
         let path = self.ctx.file("devices");
-        if !path.exists() {
-            let _ = std::fs::rename(self.ctx.file("devices.json"), &path);
-        }
+        crate::radio::move_old_store(&path);
         path
     }
 

@@ -322,7 +322,10 @@ mod tests {
             "context": {"challenge_b64": "AAECAwQFBgcICQoLDA0ODw=="}
         }))
         .unwrap();
-        assert_eq!(p.context.unwrap()["challenge_b64"], "AAECAwQFBgcICQoLDA0ODw==");
+        assert_eq!(
+            p.context.unwrap()["challenge_b64"],
+            "AAECAwQFBgcICQoLDA0ODw=="
+        );
         assert!(serde_json::from_value::<Subscribe>(json!({
             "service": "fff0", "char": "fff1", "seconds": 1, "context": "not an object"
         }))

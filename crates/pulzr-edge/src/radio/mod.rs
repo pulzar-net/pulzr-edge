@@ -324,6 +324,47 @@ pub fn port_of(report: &Path, radio: &str) -> Result<(String, Option<String>)> {
     Ok((port, ncp))
 }
 
+/// Moves a device store kept under 0.5.19's name, `<radio>.devices.json`,
+/// to `store` (`<radio>.devices`): every list of the radios takes each
+/// `<radio>.json` in the folder for a radio of its own.
+pub fn move_old_store(store: &Path) {
+    if !store.exists() {
+        let _ = std::fs::rename(store.with_extension("devices.json"), store);
+    }
+}
+
+/// The radio's port once pulzr-probe's report has it, or None if `stop`
+/// comes first. A dongle that is not plugged in is waited for, said once:
+/// failing made procd respawn the module every 5 s until it gave up, and
+/// then never start it when the dongle came back.
+pub async fn plugged_in(
+    report: &Path,
+    radio: &str,
+    stop: impl Future<Output = ()>,
+) -> Result<Option<(String, Option<String>)>> {
+    tokio::pin!(stop);
+    let mut waiting = false;
+    loop {
+        match port_of(report, radio) {
+            Ok(found) => {
+                if waiting {
+                    tracing::info!(%radio, "radio plugged in");
+                }
+                return Ok(Some(found));
+            }
+            Err(e) if !waiting => {
+                tracing::warn!(%radio, error = %e, "waiting for the radio");
+                waiting = true;
+            }
+            Err(_) => {}
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+            _ = &mut stop => return Ok(None),
+        }
+    }
+}
+
 /// `pulzr-edge radio serve <radio id> <config>`: the module for the radio's
 /// protocol, its control socket and its MQTT session, until SIGTERM.
 pub async fn serve(cfg: Config, radio: &str, paths: Paths) -> Result<()> {
@@ -340,10 +381,16 @@ pub async fn serve(cfg: Config, radio: &str, paths: Paths) -> Result<()> {
         // procd's respawn gives up; the console says why.
         std::process::exit(3);
     };
+    // Before the radio is looked for, so an unplugged dongle's store moves
+    // too (Bench Pi 3, 11 Dec 2026).
+    move_old_store(&paths.radios.join(format!("{radio}.devices")));
     let (port, ncp) = if radio == MATTER {
         (String::new(), None)
     } else {
-        port_of(&paths.probe_report, radio)?
+        match plugged_in(&paths.probe_report, radio, shutdown_signal()).await? {
+            Some(found) => found,
+            None => return Ok(()),
+        }
     };
     let adapter = cfg.adapter();
     let out = Outbox::open(

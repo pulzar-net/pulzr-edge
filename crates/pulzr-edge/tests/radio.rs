@@ -267,3 +267,35 @@ fn the_port_comes_from_pulzr_probes_report() {
     );
     assert!(port_of(&report, "usb-gone").is_err());
 }
+
+/// A module whose dongle is unplugged waits for it instead of exiting, which
+/// left procd to give up on it (Bench Pi 3, 11 Dec 2026), and starts once it
+/// is plugged in.
+#[tokio::test]
+async fn an_unplugged_radio_is_waited_for() {
+    use pulzr_edge::radio::plugged_in;
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("radios.json");
+    std::fs::write(&report, json!({ "detected": [] }).to_string()).unwrap();
+    let stopped = plugged_in(&report, RADIO, async {}).await.unwrap();
+    assert!(stopped.is_none());
+
+    let waiting = tokio::spawn({
+        let report = report.clone();
+        async move { plugged_in(&report, RADIO, std::future::pending()).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!waiting.is_finished());
+    std::fs::write(
+        &report,
+        json!({ "detected": [ { "id": RADIO, "bus": "usb", "path": "/dev/ttyUSB1" } ] })
+            .to_string(),
+    )
+    .unwrap();
+    let found = tokio::time::timeout(std::time::Duration::from_secs(7), waiting)
+        .await
+        .expect("found within a poll")
+        .unwrap()
+        .unwrap();
+    assert_eq!(found, Some(("/dev/ttyUSB1".into(), None)));
+}
