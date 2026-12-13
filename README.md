@@ -235,7 +235,8 @@ scripted KKM beacon, `tests/bumble/beacon.py`) in CI.
 
 Requests to devices on the gateway's LAN, made for their device type's codec
 (pulzr-protocol README, "IP requests"): `ip.http`, `ip.tcp` and `ip.udp` for
-an `ext:` key, in order per device. The codec runs in Pulzr and knows the
+an `ext:` key, in order per device, and `ip.wifi.join` and `ip.wifi.leave` for
+an accessory reached over its own Wi-Fi. The codec runs in Pulzr and knows the
 device (an IP camera's settings API); this knows nothing about any device. It
 runs as its own process, `pulzr-edge ip <config.toml>`, with its own buffer
 under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`).
@@ -243,11 +244,14 @@ under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`).
 ```toml
 [ip]
 lan = ["192.168.8.1/24", "10.0.0.2/24"]   # the gateway's addresses on the LAN, with their prefixes
+accessory = ["192.168.11.1"]              # an accessory's own address: a USB Ethernet uplink's router
+wifi_join = "/usr/libexec/pulzr/wifi-join" # joins a network for a round; key on stdin
 ```
 
 | Fence | |
 |---|---|
-| Where | Only an address on one of `lan`'s subnets, never the gateway's own, the network or the broadcast address. The address is the platform's (the device's record), never the codec's |
+| Where | Only an address on one of `lan`'s subnets, never the gateway's own, the network or the broadcast address; an address in `accessory`; or, while joined, a device on the joined network. The address is the platform's (the device's record), never the codec's |
+| Joins | `wifi_join start` reads `{ssid, key, hidden, security, window_s}` on stdin and prints `{iface, address}`; `wifi_join stop` leaves. The program owns the window: it leaves when it ends whatever this process does. `via: "wifi"` binds a request to the joined interface |
 | HTTP | No redirects, no proxy; `ip.http` answers `status`, `headers` and `body` (or `body_b64`) |
 | Size | A body or a read at most 48 KiB; over it is `failed error` |
 | Time | `timeout_ms` at most 30 s; no answer in time is `failed undeliverable` |

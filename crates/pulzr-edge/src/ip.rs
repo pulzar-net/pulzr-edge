@@ -8,7 +8,10 @@
 //!
 //! - only to an address on one of the LAN's subnets (`[ip] lan`, the bridge's
 //!   own addresses with their prefixes), never the gateway's own address, the
-//!   subnet's network or broadcast address, or anything beyond the LAN;
+//!   subnet's network or broadcast address, or anything beyond the LAN; or to
+//!   an accessory's own address (`[ip] accessory`: the router of a USB
+//!   Ethernet uplink, such as a cellular stick in its router mode); or to a
+//!   device on a network joined for a round (`ip.wifi.join`), while joined;
 //! - no redirects followed and no proxy, so an answer cannot send a request
 //!   somewhere else;
 //! - at most 30 s and 48 KiB a request, so an answer fits a 64 KiB message;
@@ -41,12 +44,23 @@ const QUEUE: usize = 32;
 const MAX_DEVICES: usize = 256;
 
 /// `[ip]` in the configuration.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IpCfg {
     /// The LAN's subnets as the gateway holds them: its own address on each,
     /// with the prefix (`192.168.8.1/24`, `10.0.0.2/24`).
+    #[serde(default)]
     pub lan: Vec<String>,
+    /// Single addresses beyond the LAN that are an accessory's own: the
+    /// router of a USB Ethernet uplink (a cellular stick in its router mode,
+    /// whose web API is how its codec sets it up).
+    #[serde(default)]
+    pub accessory: Vec<String>,
+    /// The program that joins a Wi-Fi network for a round and leaves it
+    /// (PulzrOS `/usr/libexec/pulzr/wifi-join`). Without it `ip.wifi.join` is
+    /// refused.
+    #[serde(default)]
+    pub wifi_join: Option<String>,
 }
 
 /// One of the LAN's subnets: the gateway's address on it and the mask.
@@ -76,6 +90,14 @@ impl IpCfg {
         for s in &self.lan {
             parse_subnet(s)?;
         }
+        for a in &self.accessory {
+            let ip: Ipv4Addr = a
+                .parse()
+                .map_err(|_| anyhow::anyhow!("[ip] accessory {a:?}: an IPv4 address"))?;
+            if ip.is_unspecified() || ip.is_broadcast() || ip.is_loopback() || ip.is_multicast() {
+                bail!("[ip] accessory {a:?}: a device's address");
+            }
+        }
         Ok(())
     }
 
@@ -84,6 +106,40 @@ impl IpCfg {
             .iter()
             .filter_map(|s| parse_subnet(s).ok())
             .collect()
+    }
+
+    fn accessories(&self) -> Vec<Ipv4Addr> {
+        self.accessory
+            .iter()
+            .filter_map(|a| a.parse().ok())
+            .collect()
+    }
+}
+
+/// A network joined for a round (`ip.wifi.join`): the interface the joining
+/// program made, the gateway's address and prefix there, and when the
+/// program takes it down whatever happens.
+#[derive(Debug, Clone)]
+pub struct Joined {
+    iface: String,
+    subnet: Subnet,
+    until: std::time::Instant,
+}
+
+/// Where requests may go now: the LAN, the accessories, and a joined network.
+struct Fence {
+    subnets: Vec<Subnet>,
+    accessory: Vec<Ipv4Addr>,
+    joined: Option<Joined>,
+}
+
+impl Fence {
+    fn of(cfg: &IpCfg, joined: Option<Joined>) -> Self {
+        Fence {
+            subnets: cfg.subnets(),
+            accessory: cfg.accessories(),
+            joined: joined.filter(|j| j.until > std::time::Instant::now()),
+        }
     }
 }
 
@@ -97,23 +153,45 @@ fn unreachable(detail: impl Into<String>) -> Refusal {
     ("failed", "undeliverable", detail.into())
 }
 
-/// The address, if it is a device on the LAN: on one of its subnets, and not
-/// the gateway, the network or the broadcast address.
-fn allowed(subnets: &[Subnet], address: &str) -> Result<Ipv4Addr, Refusal> {
+fn on(s: &Subnet, n: u32) -> bool {
+    let net = s.own & s.mask;
+    n & s.mask == net && n != s.own && n != net && n != net | !s.mask
+}
+
+/// The address, if it is a device on the LAN (on one of its subnets, and not
+/// the gateway, the network or the broadcast address), an accessory's own
+/// address, or a device on the network joined for this round.
+fn allowed(f: &Fence, address: &str) -> Result<Ipv4Addr, Refusal> {
     let ip: Ipv4Addr = address
         .parse()
         .map_err(|_| invalid("address is an IPv4 address"))?;
     let n = u32::from(ip);
-    let ok = subnets.iter().any(|s| {
-        let net = s.own & s.mask;
-        n & s.mask == net && n != s.own && n != net && n != net | !s.mask
-    });
+    let ok = f.subnets.iter().any(|s| on(s, n))
+        || f.accessory.contains(&ip)
+        || f.joined.as_ref().is_some_and(|j| on(&j.subnet, n));
     if !ok {
         return Err(invalid(format!(
             "{ip} is not a device on this gateway's LAN"
         )));
     }
     Ok(ip)
+}
+
+/// `via: "wifi"`: the request goes out the joined network's interface, so an
+/// accessory reachable both over USB and over its Wi-Fi is asked over the
+/// Wi-Fi (proving that way in works before USB is given up).
+fn via<'a>(f: &'a Fence, via: Option<&str>, ip: Ipv4Addr) -> Result<Option<&'a str>, Refusal> {
+    match via {
+        None => Ok(None),
+        Some("wifi") => match &f.joined {
+            Some(j) if on(&j.subnet, ip.into()) => Ok(Some(j.iface.as_str())),
+            Some(_) => Err(invalid(format!("{ip} is not on the joined network"))),
+            None => Err(invalid(
+                "via wifi needs a network joined first (ip.wifi.join)",
+            )),
+        },
+        Some(_) => Err(invalid("via: wifi")),
+    }
 }
 
 fn b64(s: &str) -> Result<Vec<u8>, Refusal> {
@@ -143,6 +221,7 @@ struct Http {
     body_b64: Option<String>,
     timeout_ms: Option<u64>,
     max_bytes: Option<usize>,
+    via: Option<String>,
     #[allow(dead_code)]
     label: Option<String>,
 }
@@ -181,8 +260,9 @@ fn params<T: serde::de::DeserializeOwned>(p: &Value) -> Result<T, Refusal> {
 /// What an answer is: `Ok(None)` for `delivered`, `Ok(Some(data))` for `ok`.
 pub type Answer = Result<Option<Map<String, Value>>, Refusal>;
 
-async fn http(subnets: &[Subnet], p: Http) -> Answer {
-    let ip = allowed(subnets, &p.address)?;
+async fn http(f: &Fence, p: Http) -> Answer {
+    let ip = allowed(f, &p.address)?;
+    let iface = via(f, p.via.as_deref(), ip)?;
     let method: reqwest::Method = match p.method.as_str() {
         "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" => p.method.parse().unwrap(),
         _ => return Err(invalid("method: GET, POST, PUT, PATCH, DELETE or HEAD")),
@@ -200,10 +280,14 @@ async fn http(subnets: &[Subnet], p: Http) -> Answer {
         return Err(invalid("a body is at most 64 KiB"));
     }
     let max = p.max_bytes.unwrap_or(MAX_BYTES).min(MAX_BYTES);
-    let client = reqwest::Client::builder()
+    let mut client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(timeout(p.timeout_ms, 10_000))
+        .timeout(timeout(p.timeout_ms, 10_000));
+    if let Some(iface) = iface {
+        client = bind(client, iface)?;
+    }
+    let client = client
         .build()
         .map_err(|e| ("failed", "error", e.to_string()))?;
     let url = format!("http://{ip}:{}{}", p.port.unwrap_or(80), p.path);
@@ -248,8 +332,8 @@ async fn http(subnets: &[Subnet], p: Http) -> Answer {
     Ok(Some(d))
 }
 
-async fn tcp(subnets: &[Subnet], p: Tcp) -> Answer {
-    let ip = allowed(subnets, &p.address)?;
+async fn tcp(f: &Fence, p: Tcp) -> Answer {
+    let ip = allowed(f, &p.address)?;
     let deadline = tokio::time::Instant::now() + timeout(p.timeout_ms, 10_000);
     let max = p.max_bytes.unwrap_or(4096).min(MAX_BYTES);
     let until = p.until_b64.as_deref().map(b64).transpose()?;
@@ -291,8 +375,8 @@ async fn tcp(subnets: &[Subnet], p: Tcp) -> Answer {
     Ok(Some(d))
 }
 
-async fn udp(subnets: &[Subnet], p: Udp) -> Answer {
-    let ip = allowed(subnets, &p.address)?;
+async fn udp(f: &Fence, p: Udp) -> Answer {
+    let ip = allowed(f, &p.address)?;
     let send = b64(&p.send_b64)?;
     let addr = SocketAddr::from((ip, p.port));
     let sock = tokio::net::UdpSocket::bind("0.0.0.0:0")
@@ -317,15 +401,163 @@ async fn udp(subnets: &[Subnet], p: Udp) -> Answer {
     Ok(Some(d))
 }
 
-/// One request, checked and made.
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+fn bind(c: reqwest::ClientBuilder, iface: &str) -> Result<reqwest::ClientBuilder, Refusal> {
+    Ok(c.interface(iface))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+fn bind(_c: reqwest::ClientBuilder, _iface: &str) -> Result<reqwest::ClientBuilder, Refusal> {
+    Err(invalid("via wifi is not supported here"))
+}
+
+/// One request, checked and made, with no network joined (the console's
+/// `pulzr-edge ip request`).
 pub async fn request(cfg: &IpCfg, name: &str, p: &Value) -> Answer {
-    let subnets = cfg.subnets();
+    request_in(&Fence::of(cfg, None), name, p).await
+}
+
+async fn request_in(f: &Fence, name: &str, p: &Value) -> Answer {
     match name {
-        "ip.http" => http(&subnets, params(p)?).await,
-        "ip.tcp" => tcp(&subnets, params(p)?).await,
-        "ip.udp" => udp(&subnets, params(p)?).await,
-        _ => Err(("refused", "unknown", "ip.http, ip.tcp or ip.udp".into())),
+        "ip.http" => http(f, params(p)?).await,
+        "ip.tcp" => tcp(f, params(p)?).await,
+        "ip.udp" => udp(f, params(p)?).await,
+        _ => Err((
+            "refused",
+            "unknown",
+            "ip.http, ip.tcp, ip.udp, ip.wifi.join or ip.wifi.leave".into(),
+        )),
     }
+}
+
+// ── A network joined for a round ────────────────────────────────────────────
+//
+// An accessory whose only way in is its own Wi-Fi (a cellular stick in its
+// modem mode) is reached by joining that network for the length of a round.
+// The joining is PulzrOS's (`[ip] wifi_join`): it makes a station interface
+// of its own, held in RAM only, and takes it down when told or when the
+// window ends, whatever happens here, so the gateway's own network is never
+// what depends on this process. The key comes on the program's stdin, never
+// its arguments.
+
+const JOIN_MAX_S: u64 = 600;
+const JOIN_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Join {
+    ssid: String,
+    key: Option<String>,
+    #[serde(default)]
+    hidden: bool,
+    security: Option<String>,
+    window_s: Option<u64>,
+    #[allow(dead_code)]
+    address: Option<String>,
+    #[allow(dead_code)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Joining {
+    iface: String,
+    address: String,
+}
+
+async fn run_join(program: &str, args: &[&str], stdin: Option<String>) -> Result<String, Refusal> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ("failed", "error", format!("{program}: {e}")))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        if let Some(s) = stdin {
+            let _ = pipe.write_all(s.as_bytes()).await;
+        }
+        drop(pipe);
+    }
+    let out = tokio::time::timeout(JOIN_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| unreachable("the network was not joined in time"))?
+        .map_err(|e| ("failed", "error", e.to_string()))?;
+    if !out.status.success() {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(unreachable(if why.is_empty() {
+            "the network could not be joined".to_string()
+        } else {
+            why.chars().take(300).collect()
+        }));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+async fn wifi_join(cfg: &IpCfg, joined: &Mutex<Option<Joined>>, p: &Value) -> Answer {
+    let Some(program) = cfg.wifi_join.as_deref() else {
+        return Err((
+            "refused",
+            "unknown",
+            "this gateway joins no networks".into(),
+        ));
+    };
+    let p: Join = params(p)?;
+    if p.ssid.is_empty() || p.ssid.len() > 32 {
+        return Err(invalid("ssid is 1 to 32 bytes"));
+    }
+    let security = p
+        .security
+        .as_deref()
+        .unwrap_or(if p.key.is_some() { "psk2" } else { "none" });
+    match (security, p.key.as_deref()) {
+        ("none", None) => {}
+        ("psk2" | "sae-mixed" | "sae", Some(k)) if (8..=63).contains(&k.len()) => {}
+        ("psk2" | "sae-mixed" | "sae", _) => return Err(invalid("key is 8 to 63 characters")),
+        _ => return Err(invalid("security: none, psk2, sae-mixed or sae")),
+    }
+    let window = p.window_s.unwrap_or(120).clamp(15, JOIN_MAX_S);
+    let input = json!({"ssid": p.ssid, "key": p.key, "hidden": p.hidden,
+                       "security": security, "window_s": window});
+    let out = run_join(program, &["start"], Some(input.to_string())).await?;
+    let j: Joining = serde_json::from_str(out.trim()).map_err(|_| {
+        (
+            "failed",
+            "error",
+            "the join program answered no address".into(),
+        )
+    })?;
+    let subnet = parse_subnet(&j.address).map_err(|_| {
+        (
+            "failed",
+            "error",
+            format!("the joined address {:?} is no address/prefix", j.address),
+        )
+    })?;
+    *joined.lock().unwrap() = Some(Joined {
+        iface: j.iface.clone(),
+        subnet,
+        until: std::time::Instant::now() + Duration::from_secs(window),
+    });
+    let mut d = Map::new();
+    d.insert("interface".into(), json!(j.iface));
+    d.insert("address".into(), json!(j.address));
+    d.insert("window_s".into(), json!(window));
+    Ok(Some(d))
+}
+
+async fn wifi_leave(cfg: &IpCfg, joined: &Mutex<Option<Joined>>) -> Answer {
+    let Some(program) = cfg.wifi_join.as_deref() else {
+        return Err((
+            "refused",
+            "unknown",
+            "this gateway joins no networks".into(),
+        ));
+    };
+    joined.lock().unwrap().take();
+    run_join(program, &["stop"], None).await?;
+    Ok(None)
 }
 
 struct Job {
@@ -335,16 +567,32 @@ struct Job {
     expires: Option<f64>,
 }
 
-/// One queue per device: a device's requests in the order they came.
+/// One queue per device: a device's requests in the order they came. A
+/// network joined for one device's round is the gateway's while it lasts,
+/// so every queue sees it.
 pub struct Router {
     cfg: Arc<IpCfg>,
+    joined: Arc<Mutex<Option<Joined>>>,
     queues: Mutex<HashMap<String, mpsc::Sender<Job>>>,
+}
+
+/// One of a device's jobs, with whatever network is joined.
+async fn run_job(cfg: &IpCfg, joined: &Mutex<Option<Joined>>, name: &str, p: &Value) -> Answer {
+    match name {
+        "ip.wifi.join" => wifi_join(cfg, joined, p).await,
+        "ip.wifi.leave" => wifi_leave(cfg, joined).await,
+        _ => {
+            let now = joined.lock().unwrap().clone();
+            request_in(&Fence::of(cfg, now), name, p).await
+        }
+    }
 }
 
 impl Router {
     pub fn new(cfg: IpCfg) -> Self {
         Router {
             cfg: Arc::new(cfg),
+            joined: Arc::new(Mutex::new(None)),
             queues: Mutex::new(HashMap::new()),
         }
     }
@@ -360,13 +608,14 @@ impl Router {
         }
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let (cfg, out, k) = (self.cfg.clone(), out.clone(), key.to_string());
+        let joined = self.joined.clone();
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 if job.expires.is_some_and(|t| t < now()) {
                     out.cmd_res(&k, &job.id, "failed", Some("expired"), None, None);
                     continue;
                 }
-                match request(&cfg, &job.name, &job.params).await {
+                match run_job(&cfg, &joined, &job.name, &job.params).await {
                     Ok(Some(d)) => out.cmd_res(&k, &job.id, "ok", None, None, Some(d)),
                     Ok(None) => out.cmd_res(&k, &job.id, "delivered", None, None, None),
                     Err((status, reason, detail)) => {
@@ -466,15 +715,19 @@ mod tests {
     fn cfg() -> IpCfg {
         IpCfg {
             lan: vec!["127.0.0.2/8".into()],
+            ..Default::default()
         }
     }
 
     #[test]
     fn only_devices_on_the_lan() {
-        let s = IpCfg {
-            lan: vec!["192.168.8.1/24".into(), "10.0.0.2/24".into()],
-        }
-        .subnets();
+        let s = Fence::of(
+            &IpCfg {
+                lan: vec!["192.168.8.1/24".into(), "10.0.0.2/24".into()],
+                ..Default::default()
+            },
+            None,
+        );
         assert!(allowed(&s, "10.0.0.112").is_ok());
         assert!(allowed(&s, "192.168.8.20").is_ok());
         for no in [
@@ -491,15 +744,183 @@ mod tests {
             assert_eq!((e.0, e.1), ("refused", "invalid"), "{no}");
         }
         assert!(IpCfg {
-            lan: vec!["10.0.0.2".into()]
+            lan: vec!["10.0.0.2".into()],
+            ..Default::default()
         }
         .validate()
         .is_err());
         assert!(IpCfg {
-            lan: vec!["0.0.0.0/0".into()]
+            lan: vec!["0.0.0.0/0".into()],
+            ..Default::default()
         }
         .validate()
         .is_err());
+    }
+
+    #[test]
+    fn an_accessory_is_its_one_address() {
+        let c = IpCfg {
+            accessory: vec!["192.168.11.1".into()],
+            ..Default::default()
+        };
+        assert!(c.validate().is_ok());
+        let f = Fence::of(&c, None);
+        assert!(allowed(&f, "192.168.11.1").is_ok());
+        for no in ["192.168.11.2", "192.168.11.100", "8.8.8.8"] {
+            assert!(allowed(&f, no).is_err(), "{no}");
+        }
+        for bad in ["0.0.0.0", "255.255.255.255", "127.0.0.1", "stick.lan"] {
+            assert!(
+                IpCfg {
+                    accessory: vec![bad.into()],
+                    ..Default::default()
+                }
+                .validate()
+                .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_joined_network_while_it_lasts() {
+        let c = IpCfg::default();
+        let j = |secs: i64| Joined {
+            iface: "pzjoin0".into(),
+            subnet: parse_subnet("192.168.11.57/24").unwrap(),
+            until: if secs >= 0 {
+                std::time::Instant::now() + Duration::from_secs(secs as u64)
+            } else {
+                std::time::Instant::now() - Duration::from_secs((-secs) as u64)
+            },
+        };
+        let f = Fence::of(&c, Some(j(60)));
+        let ip = allowed(&f, "192.168.11.1").unwrap();
+        assert!(
+            allowed(&f, "192.168.11.57").is_err(),
+            "the gateway's own address"
+        );
+        assert_eq!(via(&f, Some("wifi"), ip).unwrap(), Some("pzjoin0"));
+        assert_eq!(via(&f, None, ip).unwrap(), None);
+        assert!(via(&f, Some("usb"), ip).is_err());
+        let gone = Fence::of(&c, Some(j(-1)));
+        assert!(
+            allowed(&gone, "192.168.11.1").is_err(),
+            "the window is over"
+        );
+        assert!(via(&gone, Some("wifi"), ip).is_err());
+    }
+
+    /// A join program: answers `start` with an interface and address after
+    /// reading the key from stdin into a file, and `stop` by leaving a mark.
+    fn join_program(dir: &std::path::Path, answer: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("wifi-join");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in\n start) cat > {d}/stdin; echo '{answer}' ;;\n stop) touch {d}/stopped ;;\nesac\n",
+                d = dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn join_then_requests_then_leave() {
+        let dir = std::env::temp_dir().join(format!("pz-join-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = IpCfg {
+            wifi_join: Some(join_program(
+                &dir,
+                r#"{"iface":"lo","address":"127.0.0.9/8"}"#,
+            )),
+            ..Default::default()
+        };
+        let joined = Mutex::new(None);
+        // Nothing beyond the LAN before the join.
+        let e = run_job(
+            &c,
+            &joined,
+            "ip.tcp",
+            &json!({"address": "127.0.0.1", "port": 9}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.1, "invalid");
+        let d = run_job(
+            &c,
+            &joined,
+            "ip.wifi.join",
+            &json!({"ssid": "pz-stick", "key": "0123456789abcdef", "hidden": true, "window_s": 60}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (d["interface"].as_str(), d["address"].as_str()),
+            (Some("lo"), Some("127.0.0.9/8"))
+        );
+        let stdin: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("stdin")).unwrap()).unwrap();
+        assert_eq!(stdin["key"], "0123456789abcdef", "the key goes on stdin");
+        assert_eq!(
+            (stdin["security"].as_str(), stdin["hidden"].as_bool()),
+            (Some("psk2"), Some(true))
+        );
+        let (port, _t) =
+            serve(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec());
+        let d = run_job(
+            &c,
+            &joined,
+            "ip.http",
+            &json!({"address": "127.0.0.1", "port": port, "method": "GET", "path": "/"}),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            d["body"], "ok",
+            "a device on the joined network is reachable"
+        );
+        assert_eq!(
+            run_job(&c, &joined, "ip.wifi.leave", &json!({}))
+                .await
+                .unwrap(),
+            None
+        );
+        assert!(dir.join("stopped").exists());
+        assert!(joined.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_join_is_checked_first() {
+        let none = IpCfg::default();
+        let joined = Mutex::new(None);
+        let e = run_job(&none, &joined, "ip.wifi.join", &json!({"ssid": "x"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.1, "unknown", "no join program: no joins");
+        let c = IpCfg {
+            wifi_join: Some("false".into()),
+            ..Default::default()
+        };
+        for p in [
+            json!({"ssid": ""}),
+            json!({"ssid": "x", "key": "short"}),
+            json!({"ssid": "x", "security": "wep", "key": "0123456789"}),
+            json!({"ssid": "x", "security": "psk2"}),
+        ] {
+            let e = run_job(&c, &joined, "ip.wifi.join", &p).await.unwrap_err();
+            assert_eq!(e.1, "invalid", "{p}");
+        }
+        let e = run_job(&c, &joined, "ip.wifi.join", &json!({"ssid": "x"}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.1, "undeliverable", "the program failed");
     }
 
     /// A one-shot server on loopback: what it read, answered with `reply`.
