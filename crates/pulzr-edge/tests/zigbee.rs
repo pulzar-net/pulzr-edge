@@ -188,6 +188,11 @@ async fn end_to_end(ncp: SimNcp, family: &str) {
         })
         .await;
     assert_eq!(joined["data"]["via"], Value::Null);
+    // Its announce, for a device library that re-provisions on one.
+    rig.wait("/event", |v| {
+        v["name"] == "network.announce" && v["data"]["device"] == format!("zigbee:{TH}")
+    })
+    .await;
 
     // The interview, in the device's state, for the device library.
     let state = rig

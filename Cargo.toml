@@ -16,12 +16,12 @@ strip = true
 panic = "abort"
 
 
-# ponytail: zigbee-bridge#15 (library endpoints, send_raw) until it is
-# released; then bump the zigbee crates and drop this.
+# ponytail: zigbee-bridge#15 (library endpoints, send_raw), merged and not
+# yet released; at the release, bump the zigbee crates and drop this.
 [patch.crates-io]
-zigbee-host = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
-zigbee-bridge = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
-zigbee-zcl = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
-zigbee-zdo = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
-zigbee-primitives = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
-zigbee-sim = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-host = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }
+zigbee-bridge = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }
+zigbee-zcl = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }
+zigbee-zdo = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }
+zigbee-primitives = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }
+zigbee-sim = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104" }

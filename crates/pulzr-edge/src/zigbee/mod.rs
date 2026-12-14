@@ -773,6 +773,16 @@ impl Zigbee {
                     self.ctx.out.state(&key(ieee), true, Some(now()), None);
                     self.backup_soon();
                 }
+                // A device's announce: powered up or re-joined, perhaps at a
+                // new address. A device library re-provisions on it.
+                HostEvent::DeviceAnnounced { ieee, nwk } => {
+                    self.ctx.out.event(
+                        &coordinator,
+                        "network.announce",
+                        json!({ "device": key(ieee), "nwk": format!("{nwk:04x}") }),
+                        None,
+                    );
+                }
                 HostEvent::DeviceLeft { ieee } => {
                     self.commands.forget(&key(ieee));
                     self.ctx.out.event(
