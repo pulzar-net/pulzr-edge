@@ -209,8 +209,9 @@ fn a_backup_is_written_roots_alone_and_handed_to_the_hook() {
         serde_json::from_slice::<Value>(&std::fs::read(&written).unwrap()).unwrap(),
         backup
     );
+    // The shell makes the file before it writes the line: wait for the line.
     for _ in 0..100 {
-        if marker.exists() {
+        if std::fs::read_to_string(&marker).is_ok_and(|s| s.ends_with('\n')) {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
