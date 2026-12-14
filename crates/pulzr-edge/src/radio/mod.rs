@@ -165,6 +165,8 @@ pub struct RadioCtx {
     /// The coordinator family pulzr-probe found on the port (`ezsp`, `znp`,
     /// `deconz`), so the module need not probe it again.
     pub ncp: Option<String>,
+    /// `[zigbee]`.
+    pub zigbee: crate::config::ZigbeeCfg,
 }
 
 impl RadioCtx {
@@ -176,12 +178,19 @@ impl RadioCtx {
             paths,
             firmware: Default::default(),
             ncp: None,
+            zigbee: Default::default(),
         }
     }
 
     /// The coordinator family pulzr-probe found on the port.
     pub fn with_ncp(mut self, ncp: Option<String>) -> Self {
         self.ncp = ncp;
+        self
+    }
+
+    /// `[zigbee]`.
+    pub fn with_zigbee(mut self, zigbee: crate::config::ZigbeeCfg) -> Self {
+        self.zigbee = zigbee;
         self
     }
 
@@ -403,6 +412,7 @@ pub async fn serve(cfg: Config, radio: &str, paths: Paths) -> Result<()> {
     let module = start(
         RadioCtx::new(radio, &port, out.clone(), paths.clone())
             .with_firmware(cfg.firmware.clone())
+            .with_zigbee(cfg.zigbee.clone())
             .with_ncp(ncp),
     )?;
 

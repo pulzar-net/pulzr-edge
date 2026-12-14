@@ -15,3 +15,13 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+
+# ponytail: zigbee-bridge#15 and #16 (library endpoints and profiles, send_raw), merged, not
+# yet released; at the release, bump the zigbee crates and drop this.
+[patch.crates-io]
+zigbee-host = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }
+zigbee-bridge = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }
+zigbee-zcl = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }
+zigbee-zdo = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }
+zigbee-primitives = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }
+zigbee-sim = { git = "https://github.com/pulzar-net/zigbee-bridge", rev = "ecddcd68f7171fe88277e7e6173c41f1e8cd0789" }

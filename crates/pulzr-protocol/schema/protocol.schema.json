@@ -338,6 +338,20 @@
       },
       "additionalProperties": false
     },
+    "zigbeeAps": {
+      "type": "object",
+      "required": ["endpoint", "profile", "cluster", "payload"],
+      "properties": {
+        "endpoint": { "type": "integer", "minimum": 1, "maximum": 255 },
+        "src_endpoint": { "type": "integer", "minimum": 1, "maximum": 254 },
+        "profile": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "cluster": { "type": "integer", "minimum": 0, "maximum": 65535 },
+        "payload": { "type": "string", "contentEncoding": "base64", "maxLength": 1024 },
+        "timeout_ms": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "label": { "type": "string", "maxLength": 96 }
+      },
+      "additionalProperties": false
+    },
     "zigbeeZdo": {
       "type": "object",
       "required": ["cluster", "payload", "response"],
@@ -523,6 +537,7 @@
       },
       "allOf": [
         { "if": { "properties": { "name": { "const": "zigbee.zcl" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeZcl" } }, "required": ["params"] } },
+        { "if": { "properties": { "name": { "const": "zigbee.aps" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeAps" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "zigbee.zdo" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeZdo" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "zigbee.wait" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeWait" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "zigbee.ota" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeOta" } }, "required": ["params"] } },

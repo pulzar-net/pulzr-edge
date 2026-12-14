@@ -42,6 +42,42 @@ pub struct Config {
     /// Where device firmware may be fetched from.
     #[serde(default)]
     pub firmware: FirmwareCfg,
+    /// Zigbee coordinator settings device libraries need.
+    #[serde(default)]
+    pub zigbee: ZigbeeCfg,
+}
+
+/// `[zigbee]`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZigbeeCfg {
+    /// `[[zigbee.endpoint]]`: coordinator endpoints on a manufacturer
+    /// profile, for a device library whose devices talk to the coordinator
+    /// there (Control4's, 0xC25C on 0xC5). Every frame on their profiles goes
+    /// up unread (`raw` with no `r`), and `zigbee.aps` sends from them.
+    #[serde(default, rename = "endpoint")]
+    pub endpoints: Vec<ZigbeeEndpointCfg>,
+}
+
+/// One `[[zigbee.endpoint]]`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZigbeeEndpointCfg {
+    /// 2 to 240.
+    pub endpoint: u8,
+    pub profile: u16,
+    #[serde(default = "default_device_id")]
+    pub device_id: u16,
+    /// Server clusters.
+    #[serde(default)]
+    pub inputs: Vec<u16>,
+    /// Client clusters.
+    #[serde(default)]
+    pub outputs: Vec<u16>,
+}
+
+fn default_device_id() -> u16 {
+    0x0005
 }
 
 /// `[firmware]`: the hosts a module fetches device firmware images from
