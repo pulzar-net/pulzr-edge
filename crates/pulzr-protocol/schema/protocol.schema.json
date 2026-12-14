@@ -376,7 +376,8 @@
         "body_b64": { "type": "string", "contentEncoding": "base64", "maxLength": 87384 },
         "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 30000 },
         "max_bytes": { "type": "integer", "minimum": 1, "maximum": 49152 },
-        "label": { "type": "string", "maxLength": 96 }
+        "label": { "type": "string", "maxLength": 96 },
+        "via": { "enum": ["wifi"], "description": "Leave by the network ip.wifi.join joined, so an accessory reachable over USB and its Wi-Fi is asked over the Wi-Fi; refused with no network joined" }
       },
       "not": { "required": ["body", "body_b64"] },
       "additionalProperties": false
