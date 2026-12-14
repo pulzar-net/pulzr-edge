@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-edge"
-version = "0.5.28"
+version = "0.5.29"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2422,11 +2422,11 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zigbee-bridge",
- "zigbee-host",
- "zigbee-primitives",
- "zigbee-sim",
- "zigbee-zcl",
- "zigbee-zdo",
+ "zigbee-host 0.5.0",
+ "zigbee-primitives 0.5.0",
+ "zigbee-sim 0.5.0",
+ "zigbee-zcl 0.5.0",
+ "zigbee-zdo 0.5.0",
  "zwave-host",
  "zwave-security",
  "zwave-serial",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-probe"
-version = "0.5.28"
+version = "0.5.29"
 dependencies = [
  "jsonschema",
  "libc",
@@ -2443,14 +2443,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "zigbee-host",
- "zigbee-sim",
+ "zigbee-host 0.4.2",
+ "zigbee-sim 0.4.2",
  "zwave-serial",
 ]
 
 [[package]]
 name = "pulzr-protocol"
-version = "0.5.28"
+version = "0.5.29"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -3587,7 +3587,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4634,7 +4634,20 @@ dependencies = [
 [[package]]
 name = "zigbee-ash"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc5a1f93c74d39cee8c9908e749a0b266b72d927d243db8ecff4daa4121f1416"
+dependencies = [
+ "crc",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "zigbee-ash"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0bb2a186e43192770fd2f23d0df0581e56d7973f3a040efe25d361b1c37320d"
 dependencies = [
  "crc",
  "thiserror",
@@ -4644,8 +4657,9 @@ dependencies = [
 
 [[package]]
 name = "zigbee-bridge"
-version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8f81af1f2cb4f53f85cae714c227a9c5560b74fa12782a4069e1c4a69e9af6d"
 dependencies = [
  "lexopt",
  "rumqttc",
@@ -4656,39 +4670,84 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
- "zigbee-host",
- "zigbee-primitives",
- "zigbee-zcl",
- "zigbee-zdo",
+ "zigbee-host 0.5.0",
+ "zigbee-primitives 0.5.0",
+ "zigbee-zcl 0.5.0",
+ "zigbee-zdo 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-deconz"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3c0c1888aaaea87d17a5a0c1c34e3701b4d30471fb6e54533b1c432fa28d205"
 dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "zigbee-primitives",
+ "zigbee-primitives 0.4.2",
+]
+
+[[package]]
+name = "zigbee-deconz"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffa468c8948d57b62171c34932cac19d505504245ef650e71e7f45bc2b91354a"
+dependencies = [
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zigbee-primitives 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-ezsp"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ad133de8574d5693ce5632e30999eeb9d476a560408ec0ccad300f0a90b281f"
 dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "zigbee-ash",
- "zigbee-primitives",
+ "zigbee-ash 0.4.2",
+ "zigbee-primitives 0.4.2",
+]
+
+[[package]]
+name = "zigbee-ezsp"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99fe5ad9c18f630768b0da8487fcdb444ad07a2a066b4f529826bdafc8b83c49"
+dependencies = [
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zigbee-ash 0.5.0",
+ "zigbee-primitives 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-host"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60e1b7498574612c15b0553f0ce3b424c1df2912c89d9fd291515b10d05394ad"
+dependencies = [
+ "thiserror",
+ "tokio",
+ "tokio-serial",
+ "tracing",
+ "zigbee-ash 0.4.2",
+ "zigbee-deconz 0.4.2",
+ "zigbee-ezsp 0.4.2",
+ "zigbee-primitives 0.4.2",
+ "zigbee-znp 0.4.2",
+]
+
+[[package]]
+name = "zigbee-host"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "853cc3e4fe8c28e34cf5b9364ab3e546e2ddb5809ef400625b9c8506ae6c522e"
 dependencies = [
  "aes",
  "crc",
@@ -4699,19 +4758,30 @@ dependencies = [
  "tokio",
  "tokio-serial",
  "tracing",
- "zigbee-ash",
- "zigbee-deconz",
- "zigbee-ezsp",
- "zigbee-primitives",
- "zigbee-zcl",
- "zigbee-zdo",
- "zigbee-znp",
+ "zigbee-ash 0.5.0",
+ "zigbee-deconz 0.5.0",
+ "zigbee-ezsp 0.5.0",
+ "zigbee-primitives 0.5.0",
+ "zigbee-zcl 0.5.0",
+ "zigbee-zdo 0.5.0",
+ "zigbee-znp 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-primitives"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be981f831591c447eb6604180cf19d758e6a48601bc20d938515af0c27bb02b1"
+dependencies = [
+ "serde",
+ "thiserror",
+]
+
+[[package]]
+name = "zigbee-primitives"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b6b4d334b79508b1e63da1ddbb3ffac0b8ab1656f08d5dc47ba608aae4f7ba1"
 dependencies = [
  "serde",
  "thiserror",
@@ -4720,52 +4790,111 @@ dependencies = [
 [[package]]
 name = "zigbee-sim"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3aa5c0bf29a0a3dea387a5f6b9c2a008bb0524afcd3bd4c55ed0bb02c644e661"
 dependencies = [
  "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "zigbee-ash",
- "zigbee-deconz",
- "zigbee-ezsp",
- "zigbee-primitives",
- "zigbee-zcl",
- "zigbee-zdo",
- "zigbee-znp",
+ "zigbee-ash 0.4.2",
+ "zigbee-deconz 0.4.2",
+ "zigbee-ezsp 0.4.2",
+ "zigbee-primitives 0.4.2",
+ "zigbee-zcl 0.4.2",
+ "zigbee-zdo 0.4.2",
+ "zigbee-znp 0.4.2",
+]
+
+[[package]]
+name = "zigbee-sim"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a69969ce659d4739a3c405ef02ca2c6498f1dcb56b6c8bcba04d393783d0b01b"
+dependencies = [
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zigbee-ash 0.5.0",
+ "zigbee-deconz 0.5.0",
+ "zigbee-ezsp 0.5.0",
+ "zigbee-primitives 0.5.0",
+ "zigbee-zcl 0.5.0",
+ "zigbee-zdo 0.5.0",
+ "zigbee-znp 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-zcl"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1c8f29d07cdc773fb040edbf6201df5a3772a22a51026984c1070296db2cf64"
 dependencies = [
  "half",
  "serde",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
- "zigbee-primitives",
+ "zigbee-primitives 0.4.2",
+]
+
+[[package]]
+name = "zigbee-zcl"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "434db84a6ee14bb8362e1a050d690c0d51f790ed03dfe72b2a6e70f2b10a6d4b"
+dependencies = [
+ "half",
+ "serde",
+ "thiserror",
+ "toml 1.2.3+spec-1.1.0",
+ "zigbee-primitives 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-zdo"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d99873c15adac79c51c389447175190c28e4962a93c7db264e6ab5dd4c8a27c"
 dependencies = [
  "serde",
  "thiserror",
- "zigbee-primitives",
+ "zigbee-primitives 0.4.2",
+]
+
+[[package]]
+name = "zigbee-zdo"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72944f67bb3aed9b2ee0640b4020f4369d2263754ad09ea40d06609620f01897"
+dependencies = [
+ "serde",
+ "thiserror",
+ "zigbee-primitives 0.5.0",
 ]
 
 [[package]]
 name = "zigbee-znp"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17da729e5fb9431a925f7250acfbf657db7957be43d3826f2100be4cacf59c7"
 dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "zigbee-primitives",
+ "zigbee-primitives 0.4.2",
+]
+
+[[package]]
+name = "zigbee-znp"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08d43608c4b7b4d19725ee90a8cde84384a49c9de671be0b77f1c1f6bf61e792"
+dependencies = [
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zigbee-primitives 0.5.0",
 ]
 
 [[package]]
