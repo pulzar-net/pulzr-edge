@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="600" viewBox="0 0 1040 600" role="img" aria-label="How pulzr-edge carries devices on a PulzrOS gateway to Pulzr Net">
+<title>How pulzr-edge carries devices on a PulzrOS gateway to Pulzr Net</title>
+<defs>
+<marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="tip"/></marker>
+<marker id="arrA" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="tipA"/></marker>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+  .h { font-size: 15px; font-weight: 600; fill: #e7eaf0; }
+  .t { font-size: 13px; font-weight: 600; fill: #e7eaf0; }
+  .s { font-size: 12px; fill: #9aa3b2; }
+  .m { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; font-size: 12px; fill: #e7eaf0; }
+  .ms { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; font-size: 11px; fill: #9aa3b2; }
+  .a { font-size: 12px; font-weight: 600; fill: #3ecf8e; }
+  .am { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; font-size: 11px; fill: #3ecf8e; }
+  .box { fill: #13171e; stroke: #2c333f; stroke-width: 1; }
+  .well { fill: #0f1217; stroke: #1f242d; stroke-width: 1; }
+  .hl { fill: #10231b; stroke: #1f5c40; stroke-width: 1; }
+  .ln { fill: none; stroke: #808898; stroke-width: 1.25; }
+  .lnd { fill: none; stroke: #808898; stroke-width: 1.25; stroke-dasharray: 4 3; }
+  .accent { fill: none; stroke: #3ecf8e; stroke-width: 2; }
+  .tip { fill: #808898; }
+  .tipA { fill: #3ecf8e; }
+</style>
+</defs>
+<text x="24" y="52" class="h" text-anchor="start">Devices</text>
+<text x="264" y="52" class="h" text-anchor="start">PulzrOS gateway</text>
+<text x="796" y="52" class="h" text-anchor="start">Pulzr Net</text>
+<text x="876" y="52" class="ms" text-anchor="start">app.pulzr.net</text>
+<rect x="256" y="72" width="468" height="476" rx="10" class="well"/>
+<rect x="788" y="72" width="236" height="476" rx="10" class="well"/>
+<rect x="24" y="92" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="113" class="t" text-anchor="start">Modbus meters, PLCs</text>
+<text x="38" y="130" class="s" text-anchor="start">RS-485, Modbus TCP</text>
+<rect x="276" y="92" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="113" class="m" text-anchor="start">pulzr-edge</text>
+<text x="290" y="130" class="s" text-anchor="start">polls register maps</text>
+<path d="M224,116.0 L274,116.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,116.0 L510,116.0" class="ln" marker-end="url(#arr)"/>
+<rect x="24" y="156" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="177" class="t" text-anchor="start">Bluetooth LE sensors</text>
+<text x="38" y="194" class="s" text-anchor="start">advertising, GATT</text>
+<rect x="276" y="156" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="177" class="m" text-anchor="start">pulzr-edge-ble</text>
+<text x="290" y="194" class="s" text-anchor="start">scans, connects</text>
+<path d="M224,180.0 L274,180.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,180.0 L510,180.0" class="ln" marker-end="url(#arr)"/>
+<rect x="24" y="220" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="241" class="t" text-anchor="start">Zigbee devices</text>
+<text x="38" y="258" class="s" text-anchor="start">EmberZNet, Z-Stack, deCONZ</text>
+<rect x="276" y="220" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="241" class="m" text-anchor="start">pulzr-edge-zigbee</text>
+<text x="290" y="258" class="s" text-anchor="start">runs the coordinator</text>
+<path d="M224,244.0 L274,244.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,244.0 L510,244.0" class="ln" marker-end="url(#arr)"/>
+<rect x="24" y="284" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="305" class="t" text-anchor="start">Z-Wave devices</text>
+<text x="38" y="322" class="s" text-anchor="start">Serial API, S0, S2</text>
+<rect x="276" y="284" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="305" class="m" text-anchor="start">pulzr-edge-zwave</text>
+<text x="290" y="322" class="s" text-anchor="start">runs the controller</text>
+<path d="M224,308.0 L274,308.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,308.0 L510,308.0" class="ln" marker-end="url(#arr)"/>
+<rect x="24" y="348" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="369" class="t" text-anchor="start">Matter devices</text>
+<text x="38" y="386" class="s" text-anchor="start">the org&#x27;s own fabric</text>
+<rect x="276" y="348" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="369" class="m" text-anchor="start">pulzr-edge-matter</text>
+<text x="290" y="386" class="s" text-anchor="start">commissions, subscribes</text>
+<path d="M224,372.0 L274,372.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,372.0 L510,372.0" class="ln" marker-end="url(#arr)"/>
+<rect x="24" y="412" width="200" height="48" rx="6" class="box"/>
+<text x="38" y="433" class="t" text-anchor="start">IP devices on the LAN</text>
+<text x="38" y="450" class="s" text-anchor="start">HTTP, TCP, UDP</text>
+<rect x="276" y="412" width="196" height="48" rx="6" class="box"/>
+<text x="290" y="433" class="m" text-anchor="start">pulzr-edge ip</text>
+<text x="290" y="450" class="s" text-anchor="start">requests for codecs</text>
+<path d="M224,436.0 L274,436.0" class="ln" marker-end="url(#arr)"/>
+<path d="M472,436.0 L510,436.0" class="ln" marker-end="url(#arr)"/>
+<rect x="512" y="92" width="192" height="368" rx="8" class="hl"/>
+<text x="528" y="118" class="t" text-anchor="start">Store and forward</text>
+<text x="528" y="144" class="s" text-anchor="start">One on-disk queue and</text>
+<text x="528" y="162" class="s" text-anchor="start">one MQTT session per</text>
+<text x="528" y="180" class="s" text-anchor="start">process, so one stack</text>
+<text x="528" y="198" class="s" text-anchor="start">failing never stops</text>
+<text x="528" y="216" class="s" text-anchor="start">another.</text>
+<text x="528" y="234" class="s" text-anchor="start"></text>
+<text x="528" y="252" class="s" text-anchor="start">Offline, readings wait</text>
+<text x="528" y="270" class="s" text-anchor="start">on disk. Back online,</text>
+<text x="528" y="288" class="s" text-anchor="start">they go oldest first,</text>
+<text x="528" y="306" class="s" text-anchor="start">each until its PubAck.</text>
+<text x="528" y="324" class="s" text-anchor="start"></text>
+<text x="528" y="342" class="s" text-anchor="start">A per-device seq only</text>
+<text x="528" y="360" class="s" text-anchor="start">moves forward, so the</text>
+<text x="528" y="378" class="s" text-anchor="start">platform drops repeats.</text>
+<rect x="276" y="476" width="428" height="48" rx="6" class="box"/>
+<text x="290" y="497" class="m" text-anchor="start">pulzr-probe</text>
+<text x="290" y="514" class="s" text-anchor="start">names each radio as it is plugged in</text>
+<rect x="808" y="92" width="196" height="48" rx="6" class="box"/>
+<text x="822" y="113" class="t" text-anchor="start">MQTT broker</text>
+<text x="822" y="130" class="s" text-anchor="start">a login per gateway, TLS</text>
+<rect x="808" y="156" width="196" height="48" rx="6" class="box"/>
+<text x="822" y="177" class="t" text-anchor="start">Decode</text>
+<text x="822" y="194" class="s" text-anchor="start">codecs turn frames into readings</text>
+<path d="M906.0,140 L906.0,154" class="ln" marker-end="url(#arr)"/>
+<rect x="808" y="220" width="196" height="48" rx="6" class="box"/>
+<text x="822" y="241" class="t" text-anchor="start">Devices and readings</text>
+<text x="822" y="258" class="s" text-anchor="start">pages, dashboards, history</text>
+<path d="M906.0,204 L906.0,218" class="ln" marker-end="url(#arr)"/>
+<rect x="808" y="284" width="196" height="48" rx="6" class="box"/>
+<text x="822" y="305" class="t" text-anchor="start">Alerts, API, agents</text>
+<text x="822" y="322" class="s" text-anchor="start">act on what changed</text>
+<path d="M906.0,268 L906.0,282" class="ln" marker-end="url(#arr)"/>
+<path d="M704,108 L806,108" class="accent" marker-end="url(#arrA)"/>
+<text x="716" y="100" class="am" text-anchor="start">up, state</text>
+<path d="M806,126 L706,126" class="lnd" marker-end="url(#arr)"/>
+<text x="716" y="142" class="ms" text-anchor="start">cmd</text>
+<rect x="808" y="352" width="196" height="172" rx="6" class="box"/>
+<text x="822" y="374" class="t" text-anchor="start">Commands come down</text>
+<text x="822" y="396" class="s" text-anchor="start">settings.set, register.write,</text>
+<text x="822" y="413" class="s" text-anchor="start">gatt.write, zigbee.zcl</text>
+<text x="822" y="430" class="s" text-anchor="start"></text>
+<text x="822" y="447" class="s" text-anchor="start">Each is answered on</text>
+<text x="822" y="464" class="s" text-anchor="start">cmd/res: queued, sent,</text>
+<text x="822" y="481" class="s" text-anchor="start">delivered, then ok,</text>
+<text x="822" y="498" class="s" text-anchor="start">refused or failed.</text>
+<text x="24" y="582" class="s" text-anchor="start">Forming, pairing and backing up a Zigbee or Z-Wave network is a person&#x27;s act from the console, over the gateway&#x27;s console API, never MQTT.</text>
+</svg>

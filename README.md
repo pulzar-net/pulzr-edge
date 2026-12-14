@@ -1,21 +1,148 @@
 # pulzr-edge
 
-The Rust daemon that runs on a PulzrOS gateway and speaks the
-[Pulzr protocol](https://github.com/pulzar-net/pulzr-protocol) for the devices
-behind the gateway. One program, one MQTT 5 session to the platform broker, a
-module per bus. The first module is **Modbus RTU and Modbus TCP**; Bluetooth and
-Zigbee follow as further modules.
+[![CI](https://github.com/pulzar-net/pulzr-edge/actions/workflows/ci.yml/badge.svg)](https://github.com/pulzar-net/pulzr-edge/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/pulzar-net/pulzr-edge?label=release)](https://github.com/pulzar-net/pulzr-edge/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+The daemon that turns a [PulzrOS](https://oss.pulzr.net/PulzrOS/) gateway
+into one front door for every wire and radio around it. Modbus meters,
+Bluetooth LE sensors, Zigbee and Z-Wave networks, Matter devices and IP
+devices on the LAN each become devices in
+[Pulzr Net](https://app.pulzr.net). They share one protocol, keep their
+readings through outages, and take commands back. It is static Rust, one
+binary per module, small enough that a module fits on a 32 MB router.
+
+**[PulzrOS docs](https://oss.pulzr.net/PulzrOS/)** ·
+**[Add-ons](https://oss.pulzr.net/PulzrOS/addons.html)** ·
+**[Radio modules](https://oss.pulzr.net/PulzrOS/radio-modules.html)** ·
+**[Plugged-in radios](https://oss.pulzr.net/PulzrOS/usb-radios.html)** ·
+**[Releases](https://github.com/pulzar-net/pulzr-edge/releases)**
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/edge-flow-dark.svg">
+  <img alt="Devices on the left (Modbus meters, Bluetooth LE sensors, Zigbee, Z-Wave and Matter devices, IP devices on the LAN) each connect to their own pulzr-edge process on a PulzrOS gateway. Every process writes to an on-disk store-and-forward queue and its own MQTT session, which carry up and state messages to the Pulzr Net broker at app.pulzr.net, where codecs decode frames into readings for device pages, dashboards, alerts, the API and agents. Commands come back down and are answered queued, sent, delivered, then ok, refused or failed. pulzr-probe names each radio as it is plugged in." src="docs/images/edge-flow-light.svg">
+</picture>
+
+- **The gateway sees what's plugged in.** `pulzr-probe` ships in every
+  PulzrOS image. It names a Zigbee, Z-Wave, Thread, Bluetooth or LoRaWAN
+  radio the moment it is plugged in, without writing a byte to a port it
+  cannot name. That matters because the same USB serial chips sit inside the
+  RS-485 adapters on live Modbus buses. Pulzr Net then offers the add-on
+  for it.
+- **One process per bus or radio.** Each module is its own binary, installed
+  as its own [add-on](https://oss.pulzr.net/PulzrOS/addons.html). A gateway
+  carries only what it runs, and one stack failing never takes another down.
+  The radio stacks are this project's own:
+  [zigbee-bridge](https://github.com/pulzar-net/zigbee-bridge),
+  [zwave-bridge](https://github.com/pulzar-net/zwave-bridge),
+  [bluetooth-bridge](https://github.com/pulzar-net/bluetooth-bridge) and
+  [matter-bridge](https://github.com/pulzar-net/matter-bridge), in Rust, with
+  no BlueZ, Zigbee2MQTT or Z-Wave JS on the gateway.
+- **Raw where the cloud decodes, readings where the gateway can.** A Modbus
+  register map turns registers into named readings on the gateway. A Zigbee
+  frame or a Bluetooth advertisement goes up as received, and Pulzr Net
+  decodes it with the device's codec, from catalogs like
+  [zigbee-codec-catalog](https://github.com/pulzar-net/zigbee-codec-catalog).
+  A new device type needs a codec, not a firmware update.
+- **Nothing is lost offline.** Everything goes through a bounded on-disk
+  queue. When the uplink drops, readings wait. When it returns, they go
+  oldest first, each until the broker acknowledges it. A per-device `seq`
+  that only moves forward lets the platform drop repeats.
+- **Commands come back down,** checked before anything is written:
+  `settings.set`, `register.write`, `gatt.write`, `zigbee.zcl`. Each is
+  answered on `cmd/res` as it goes: `queued`, `sent`, `delivered`, then `ok`,
+  `refused` or `failed`.
+- **People change networks, not messages.** Forming, pairing, backing up and
+  restoring a Zigbee or Z-Wave network only happens through the gateway's
+  console API, from a person signed in to Pulzr Net, never over MQTT. Network
+  keys stay in a root-only file on the gateway, and backups go over HTTPS.
+
+## Modules
+
+| Module | Binary (add-on) | Devices | Keys |
+|---|---|---|---|
+| Modbus RTU and TCP | `pulzr-edge` (pulzr-modbus) | meters, PLCs, drives on RS-485 or the LAN | `modbus:<gateway>.<bus>.<unit>` |
+| Bluetooth LE | `pulzr-edge-ble` (pulzr-ble) | advertising sensors and beacons, GATT devices | `ble:<EUI-64>` |
+| Zigbee | `pulzr-edge-zigbee` (pulzr-zigbee) | a coordinator on an EmberZNet, Z-Stack or deCONZ dongle | `zigbee:<IEEE>` |
+| Z-Wave | `pulzr-edge-zwave` (pulzr-zwave) | a controller on a Serial API stick, S0, S2, SmartStart | `zwave:<home id>.<node>` |
+| Matter | `pulzr-edge-matter` (pulzr-matter) | the gateway as a controller in its organization's fabric | `matter:<fabric>.<node>` |
+| IP requests | `pulzr-edge ip` | HTTP, TCP and UDP to LAN devices, made for their codecs | `ext:<id>` |
+
+Every binary is pulzr-edge built with one feature. `cargo build` with the
+defaults builds them all into one, for development and the tests.
+
+## Quick start
+
+### On a PulzrOS gateway
+
+1. [Flash PulzrOS](https://oss.pulzr.net/PulzrOS/getting-started.html) and
+   adopt the gateway in [Pulzr Net](https://app.pulzr.net).
+2. Plug in a radio. Pulzr Net offers what fits the radio the gateway found,
+   such as **Turn On Bluetooth** or **Set Up Zigbee Network**. Accepting
+   installs the add-on, which is signed and built for exactly the release
+   the gateway runs. Modbus is an add-on too, and its buses and register
+   maps live in `/etc/pulzr-edge/`.
+3. Pair devices from the gateway's page. Their readings arrive on their own
+   pages.
+
+### On your machine, with no hardware
+
+The Modbus simulator answers from the same register maps the daemon reads.
+Any local MQTT broker will do.
+
+```sh
+cargo build --features sim --bin pulzr-edge --bin pulzr-edge-sim
+mosquitto -p 1883 &
+target/debug/pulzr-edge-sim --listen 127.0.0.1:5020 \
+  --unit 17 --map examples/maps/generic-energy-meter.toml &
+
+mkdir -p /tmp/pulzr-edge && echo local > /tmp/pulzr-edge/password
+cp examples/maps/generic-energy-meter.toml /tmp/pulzr-edge/
+cat > /tmp/pulzr-edge/config.toml <<'TOML'
+gateway_eui = "aabbccddeeff0011"
+state_dir = "/tmp/pulzr-edge/state"
+
+[broker]
+host = "127.0.0.1"
+port = 1883
+tls = false                  # a local test broker only
+username = "aabbccddeeff0011"
+password_file = "/tmp/pulzr-edge/password"
+
+[[bus]]
+id = "lan-0"
+kind = "tcp"
+address = "127.0.0.1:5020"
+
+[[bus.unit]]
+id = 17
+map = "generic-energy-meter.toml"   # relative to this file
+TOML
+
+target/debug/pulzr-edge /tmp/pulzr-edge/config.toml &
+mosquitto_sub -p 1883 -t 'pulzr/#' -v
+```
 
 ```
- Modbus RTU (RS-485) ─┐
- Modbus TCP (LAN) ────┼─► pulzr-edge ─► disk buffer ─► MQTT 5 + TLS ─► platform broker
-                      │      ▲
-            cmd / cmd/res ───┘   settings.set, register.write
+pulzr/a/edge-aabbccddeeff0011/d/modbus:aabbccddeeff0011.lan-0.17/state {"online":true,"package":"example-energy-meter",...}
+pulzr/a/edge-aabbccddeeff0011/d/modbus:aabbccddeeff0011.lan-0.17/up {"r":[{"v":{"power":169.2,"voltage":56.3,...}}],"seq":0,...}
 ```
 
-Not deployed anywhere yet. PulzrOS packages it (see "Before it can ship" below).
+## Protocol
 
-## What it does
+Topics are `pulzr/a/<adapter>/d/<key>/{up,state,settings,event,cmd/res}` out
+and `pulzr/a/<adapter>/d/<key>/cmd` in, over MQTT 5 and TLS. The adapter id
+defaults to `edge-<gateway-eui>`; with a client certificate, it must match
+the name in it. The messages are the Pulzr adapter
+protocol, version 1. Its JSON Schema is
+[`crates/pulzr-protocol/schema/protocol.schema.json`](crates/pulzr-protocol/schema/protocol.schema.json),
+and the daemon builds every message through types generated from it.
+
+## Modbus
+
+### What it does
 
 - Each Modbus unit is a device with the key `modbus:<gateway-eui>.<bus>.<unit>`.
 - Polls each unit on its register map's schedule, one request in flight per bus
@@ -35,29 +162,7 @@ Not deployed anywhere yet. PulzrOS packages it (see "Before it can ship" below).
   forward across restarts (gapless after a clean stop; after a crash it skips
   ahead, which the platform's `seq` dedup accepts).
 
-Topics are `pulzr/a/<adapter>/d/<key>/{up,state,settings,cmd/res}` out and
-`pulzr/a/<adapter>/d/<key>/cmd` in. The adapter id defaults to
-`edge-<gateway-eui>`; it must match the name in the client certificate.
-
-## Layout
-
-| Path | What |
-|---|---|
-| `crates/pulzr-protocol` | message types generated at build time from `schema/protocol.schema.json` with [typify](https://crates.io/crates/typify); round-trip and schema tests against the protocol repo's examples |
-| `crates/pulzr-edge` | the daemon: `config`, `buffer`, `outbox`, `mqtt`, `modbus/{regmap,codec,track,plan,bus}` |
-| `crates/pulzr-probe` | names the radios plugged into a gateway; `radios.json` is its table of known adapters |
-| `schema/register-map.schema.json` | JSON Schema of the register map, generated from the Rust types |
-| `examples/` | a config and one register map for a made-up energy meter |
-
-The protocol crate keeps a copy of the protocol schema. To take a new version of
-the contract, copy `schema/protocol.schema.json` and the `examples/` from the
-protocol repo into `crates/pulzr-protocol/{schema,tests/fixtures}` and run the
-tests. Cross-field rules the Rust types cannot carry (`seq` or `dedup`; a reason
-with `refused` and `failed`) are stripped for generation and checked against the
-schema in the tests; the daemon builds its messages through the generated types so
-the string patterns (ids, keys, reading names) are enforced when it publishes.
-
-## Configuration
+### Configuration
 
 `pulzr-edge <config.toml>`. See `examples/config.toml`.
 
@@ -109,7 +214,7 @@ storage that survives reboots and tolerates writes (the buffer is append-only an
 the `seq` file is rewritten once per 1000 messages per device, but a small flash
 overlay is still the wrong place).
 
-## Register map
+### Register map
 
 TOML or JSON (by file extension), validated on load and described by
 [`schema/register-map.schema.json`](schema/register-map.schema.json). It is the
@@ -166,7 +271,7 @@ The full example is `examples/maps/generic-energy-meter.toml`.
 - Fields within `max_gap` registers (default 4) of each other, same function and
   poll interval, share one request.
 
-### Commands
+#### Commands
 
 ```json
 { "v": 1, "id": "c7e1a2b3-0001", "name": "settings.set", "params": { "report_period": 60, "relay": true } }
@@ -178,7 +283,7 @@ All of a command's writes are checked before the first one is made; any field th
 is not writable, unknown, out of range or of the wrong type refuses the whole
 command with `invalid`.
 
-## Simulator
+### Simulator
 
 `pulzr-edge-sim` is a Modbus TCP device simulator for testing the whole Modbus path
 on a gateway without hardware. It reads the same register maps as the daemon and
@@ -229,12 +334,12 @@ buffer under `state_dir/ble` and its own MQTT session (client id
 
 Tests: `tests/ble.rs` checks the bodies against the protocol schema, and runs
 the module end to end against Google's Bumble (a virtual controller and a
-scripted KKM beacon, `tests/bumble/beacon.py`) in CI.
+scripted beacon, `tests/bumble/beacon.py`) in CI.
 
 ## IP requests (`pulzr-edge ip`)
 
 Requests to devices on the gateway's LAN, made for their device type's codec
-(pulzr-protocol README, "IP requests"): `ip.http`, `ip.tcp` and `ip.udp` for
+([IP devices](https://app.pulzr.net/docs/ip-devices)): `ip.http`, `ip.tcp` and `ip.udp` for
 an `ext:` key, in order per device, `ip.wifi.join` and `ip.wifi.leave` for
 an accessory reached over its own Wi-Fi, and `ip.subnet.free`, which an
 accessory's codec moves the accessory's own LAN by. It answers the
@@ -282,7 +387,7 @@ echo '{"seconds": 180}' | pulzr-edge radio usb-10c4_ea60-9e2adbd1 permit
 Params come on stdin, never the command line, because they may carry a key.
 Every change comes from a person through the gateway's console API, never
 MQTT. The ops, events, backups and the person-only rule are the contract in
-PulzrOS's [docs/radio-modules.md](https://github.com/Pulzr/PulzrOS/blob/main/docs/radio-modules.md);
+PulzrOS's [Radio modules](https://oss.pulzr.net/PulzrOS/radio-modules.html);
 a stack implements `radio::RadioModule` and adds itself to `radio::factory`.
 
 ## pulzr-probe
@@ -364,6 +469,24 @@ Coordinators on the LAN (SLZB-06, UZG-01) come from mDNS: PulzrOS saves
 `ubus call umdns browse` to `/var/run/pulzr-probe/mdns.json`, and a service type
 in the table's `lan` list becomes a radio with `bus: lan`.
 
+## Repository layout
+
+| Path | What |
+|---|---|
+| `crates/pulzr-protocol` | message types generated at build time from `schema/protocol.schema.json` with [typify](https://crates.io/crates/typify); round-trip and schema tests against the protocol repo's examples |
+| `crates/pulzr-edge` | the daemon: `config`, `buffer`, `outbox`, `mqtt`, `modbus/`, `ble/`, `radio/` (the radio module contract and control socket), `zigbee/`, `zwave/`, `matter`, `ip`, and the simulator (`sim`) |
+| `crates/pulzr-probe` | names the radios plugged into a gateway; `radios.json` is its table of known adapters |
+| `schema/register-map.schema.json` | JSON Schema of the register map, generated from the Rust types |
+| `examples/` | a config and one register map for a made-up energy meter |
+
+The protocol crate keeps a copy of the protocol schema. To take a new version of
+the contract, copy `schema/protocol.schema.json` and the `examples/` from the
+protocol repo into `crates/pulzr-protocol/{schema,tests/fixtures}` and run the
+tests. Cross-field rules the Rust types cannot carry (`seq` or `dedup`; a reason
+with `refused` and `failed`) are stripped for generation and checked against the
+schema in the tests; the daemon builds its messages through the generated types so
+the string patterns (ids, keys, reading names) are enforced when it publishes.
+
 ## Build and test
 
 ```sh
@@ -407,26 +530,13 @@ RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=no" \
 slower handshakes, same results. The release workflow pins the nightly it was
 tested with.
 
-## Before it can ship as a PulzrOS package
+## Not done yet
 
-- In an image: PulzrOS has the package (`feed/pulzr-edge`, this repository's
-  release binaries by checksum, started only once `/etc/pulzr-edge/config.toml`
-  exists, kept across upgrades), but no board includes it yet. That waits for
-  the console side below.
-- ~~The broker certificate flow~~ Done: the daemon publishes with the gateway's
-  existing broker login (`username` + `password_file`), so no certificate of its
-  own is issued.
-- Console side: add a bus to a gateway, scan unit ids, register maps arriving as
-  device packages (this daemon reads a file; the package format and delivery are
-  not wired).
-- Check against a real broker and real RS-485 hardware: the MQTT session
-  (reconnect, PubAck replay) and the serial path are not covered by the automated
-  tests, which use an in-process Modbus TCP server and the on-disk queue directly.
-- Native RS-485 ports and direction control (`TIOCSRS485`) for boards that have
-  one; today RTU relies on a USB adapter that handles direction itself.
-- Publishing the `settings` snapshot at start, a Modbus unit scan, and
-  function 15/16 batching of adjacent writes are not done.
+- Native RS-485 ports and direction control (`TIOCSRS485`) for boards that
+  have one; today RTU relies on a USB adapter that handles direction itself.
+- A Modbus unit scan, a `settings` snapshot at start, and function 15/16
+  batching of adjacent writes.
 
 ## License
 
-Apache-2.0.
+Apache-2.0. Maintained by [Pulzr](https://github.com/pulzar-net).
