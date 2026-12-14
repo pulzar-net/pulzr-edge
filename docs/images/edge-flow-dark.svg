@@ -100,7 +100,7 @@
 <text x="822" y="130" class="s" text-anchor="start">a login per gateway, TLS</text>
 <rect x="808" y="156" width="196" height="48" rx="6" class="box"/>
 <text x="822" y="177" class="t" text-anchor="start">Decode</text>
-<text x="822" y="194" class="s" text-anchor="start">codecs turn frames into readings</text>
+<text x="822" y="194" class="s" text-anchor="start">codecs: frames to readings</text>
 <path d="M906.0,140 L906.0,154" class="ln" marker-end="url(#arr)"/>
 <rect x="808" y="220" width="196" height="48" rx="6" class="box"/>
 <text x="822" y="241" class="t" text-anchor="start">Devices and readings</text>
