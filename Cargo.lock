@@ -4634,7 +4634,7 @@ dependencies = [
 [[package]]
 name = "zigbee-ash"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "crc",
  "thiserror",
@@ -4645,7 +4645,7 @@ dependencies = [
 [[package]]
 name = "zigbee-bridge"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "lexopt",
  "rumqttc",
@@ -4665,7 +4665,7 @@ dependencies = [
 [[package]]
 name = "zigbee-deconz"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4676,7 +4676,7 @@ dependencies = [
 [[package]]
 name = "zigbee-ezsp"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4688,7 +4688,7 @@ dependencies = [
 [[package]]
 name = "zigbee-host"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "aes",
  "crc",
@@ -4711,7 +4711,7 @@ dependencies = [
 [[package]]
 name = "zigbee-primitives"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "serde",
  "thiserror",
@@ -4720,7 +4720,7 @@ dependencies = [
 [[package]]
 name = "zigbee-sim"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4738,7 +4738,7 @@ dependencies = [
 [[package]]
 name = "zigbee-zcl"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "half",
  "serde",
@@ -4750,7 +4750,7 @@ dependencies = [
 [[package]]
 name = "zigbee-zdo"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "serde",
  "thiserror",
@@ -4760,7 +4760,7 @@ dependencies = [
 [[package]]
 name = "zigbee-znp"
 version = "0.4.2"
-source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104#ff0ce238ff0dbcc62bb71a37b8eb7ec4d1d14104"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?rev=ecddcd68f7171fe88277e7e6173c41f1e8cd0789#ecddcd68f7171fe88277e7e6173c41f1e8cd0789"
 dependencies = [
  "thiserror",
  "tokio",

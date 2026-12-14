@@ -838,9 +838,13 @@ impl Zigbee {
                     );
                 }
                 HostEvent::Frame { ieee, link, frame } => {
-                    let library = self.ctx.zigbee.endpoints.iter().any(|e| {
-                        e.profile == link.profile && e.endpoint == link.destination_endpoint
-                    });
+                    // A library's profile is its own on every endpoint, as the host has it.
+                    let library = self
+                        .ctx
+                        .zigbee
+                        .endpoints
+                        .iter()
+                        .any(|e| e.profile == link.profile);
                     let mut body = up_body(&host, ieee, &link, &frame, &via);
                     if library {
                         // A device library's frame: only it can read it.

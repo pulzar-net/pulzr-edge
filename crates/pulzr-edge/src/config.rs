@@ -53,8 +53,8 @@ pub struct Config {
 pub struct ZigbeeCfg {
     /// `[[zigbee.endpoint]]`: coordinator endpoints on a manufacturer
     /// profile, for a device library whose devices talk to the coordinator
-    /// there (Control4's, 0xC25C on 0xC5). Frames to them go up unread
-    /// (`raw` with no `r`), and `zigbee.aps` sends from them.
+    /// there (Control4's, 0xC25C on 0xC5). Every frame on their profiles goes
+    /// up unread (`raw` with no `r`), and `zigbee.aps` sends from them.
     #[serde(default, rename = "endpoint")]
     pub endpoints: Vec<ZigbeeEndpointCfg>,
 }
