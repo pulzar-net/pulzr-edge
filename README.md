@@ -353,7 +353,8 @@ toward 1.1.1.1, unprivileged, by IP_RECVERR). `clash` says what the old one
 overlapped. The codec runs in Pulzr and knows the
 device (an IP camera's settings API); this knows nothing about any device. It
 runs as its own process, `pulzr-edge ip <config.toml>`, with its own buffer
-under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`).
+under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`). SIGHUP re-reads the file's `[ip]` for every request from then on,
+without dropping the broker session or a request in flight.
 
 ```toml
 [ip]

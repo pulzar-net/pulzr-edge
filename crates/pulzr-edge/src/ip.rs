@@ -1070,7 +1070,12 @@ struct Job {
 /// network joined for one device's round is the gateway's while it lasts,
 /// so every queue sees it.
 pub struct Router {
-    cfg: Arc<IpCfg>,
+    // Swapped whole on a reload (SIGHUP, after PulzrOS rewrites the file when
+    // the LAN or an accessory's uplink changes); each job takes the one in
+    // place when it starts and keeps it. A restart instead would cut off the
+    // request in flight, and the one that moves a stick's LAN is exactly the
+    // request whose uplink change asks for the reload.
+    cfg: Arc<std::sync::RwLock<Arc<IpCfg>>>,
     joined: Arc<Mutex<Option<Joined>>>,
     queues: Mutex<HashMap<String, mpsc::Sender<Job>>>,
 }
@@ -1090,10 +1095,15 @@ async fn run_job(cfg: &IpCfg, joined: &Mutex<Option<Joined>>, name: &str, p: &Va
 impl Router {
     pub fn new(cfg: IpCfg) -> Self {
         Router {
-            cfg: Arc::new(cfg),
+            cfg: Arc::new(std::sync::RwLock::new(Arc::new(cfg))),
             joined: Arc::new(Mutex::new(None)),
             queues: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// New `[ip]` settings for the jobs that start from now on.
+    pub fn reload(&self, cfg: IpCfg) {
+        *self.cfg.write().unwrap() = Arc::new(cfg);
     }
 
     fn queue(&self, out: &Outbox, key: &str) -> Option<mpsc::Sender<Job>> {
@@ -1114,7 +1124,8 @@ impl Router {
                     out.cmd_res(&k, &job.id, "failed", Some("expired"), None, None);
                     continue;
                 }
-                match run_job(&cfg, &joined, &job.name, &job.params).await {
+                let now_cfg = cfg.read().unwrap().clone();
+                match run_job(&now_cfg, &joined, &job.name, &job.params).await {
                     Ok(Some(d)) => out.cmd_res(&k, &job.id, "ok", None, None, Some(d)),
                     Ok(None) => out.cmd_res(&k, &job.id, "delivered", None, None, None),
                     Err((status, reason, detail)) => {
@@ -1448,6 +1459,24 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
         assert!(routes(BENCH)
             .iter()
             .any(|r| r.dev == "eth1" && r.mask == 0xffff_ff00));
+    }
+
+    #[test]
+    fn a_reload_reaches_the_next_job_not_the_one_running() {
+        let r = Router::new(stick());
+        let running = r.cfg.read().unwrap().clone();
+        let moved: IpCfg =
+            toml::from_str(r#"accessory = [{ address = "198.19.197.1", device = "eth1" }]"#)
+                .unwrap();
+        r.reload(moved);
+        let next = r.cfg.read().unwrap().clone();
+        let addr = |c: &IpCfg| c.accessories()[0].0.to_string();
+        assert_eq!(
+            addr(&running),
+            "192.168.1.1",
+            "the job in flight keeps what it started with"
+        );
+        assert_eq!(addr(&next), "198.19.197.1");
     }
 
     #[test]

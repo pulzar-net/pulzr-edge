@@ -26,7 +26,9 @@ async fn main() -> Result<()> {
             (Some(cmd), Some(p), Some(op)) if cmd == "request" => {
                 return ip_request(Config::load(std::path::Path::new(&p))?, &op).await
             }
-            (Some(p), None, None) => return run_ip(Config::load(std::path::Path::new(&p))?).await,
+            (Some(p), None, None) => {
+                return run_ip(PathBuf::from(&p), Config::load(std::path::Path::new(&p))?).await
+            }
             _ => usage(),
         },
         Some("ble-setup") => {
@@ -322,7 +324,7 @@ async fn run_ble_setup(transport: String, dir: PathBuf, command: PathBuf) -> Res
 }
 
 #[cfg(not(feature = "ip"))]
-async fn run_ip(_cfg: Config) -> Result<()> {
+async fn run_ip(_path: PathBuf, _cfg: Config) -> Result<()> {
     anyhow::bail!("this pulzr-edge makes no IP requests (pulzr-edge-ip does)")
 }
 
@@ -361,7 +363,7 @@ async fn ip_request(_cfg: Config, _op: &str) -> Result<()> {
 /// `pulzr-edge ip`: requests to the LAN's devices for their codecs, as its own
 /// process with its own buffer and MQTT session (client id `<adapter>-ip`).
 #[cfg(feature = "ip")]
-async fn run_ip(cfg: Config) -> Result<()> {
+async fn run_ip(path: PathBuf, cfg: Config) -> Result<()> {
     let filter =
         tracing_subscriber::EnvFilter::try_new(&cfg.log.level).unwrap_or_else(|_| "info".into());
     tracing_subscriber::fmt().with_env_filter(filter).init();
@@ -384,9 +386,31 @@ async fn run_ip(cfg: Config) -> Result<()> {
         opts,
         cfg.broker.clone(),
         out.clone(),
-        Arc::new(router),
+        Arc::new(router.clone()),
         stop_rx,
     ));
+    // SIGHUP: the file again, its [ip] for every job from now on. The broker
+    // session, the buffer and the jobs in flight carry on.
+    tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let Ok(mut hup) = signal(SignalKind::hangup()) else {
+            return;
+        };
+        while hup.recv().await.is_some() {
+            match Config::load(&path).map(|c| c.ip) {
+                Ok(Some(ip)) => {
+                    tracing::info!(
+                        subnets = ip.lan.len(),
+                        accessories = ip.accessory.len(),
+                        "[ip] reloaded"
+                    );
+                    router.reload(ip);
+                }
+                Ok(None) => tracing::warn!("no [ip] in the reloaded config; keeping the last"),
+                Err(e) => tracing::warn!("reloading {}: {e:#}; keeping the last", path.display()),
+            }
+        }
+    });
     shutdown_signal().await;
     let _ = stop_tx.send(true);
     let _ = tokio::time::timeout(Duration::from_secs(5), session).await;
