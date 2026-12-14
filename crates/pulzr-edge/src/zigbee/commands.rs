@@ -25,7 +25,7 @@ use base64::Engine;
 use pulzr_protocol as proto;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
-use zigbee_host::{AnyAdapter, Host, HostError, RawZcl};
+use zigbee_host::{AnyAdapter, Host, HostError, RawAps, RawZcl};
 use zigbee_primitives::Ieee;
 
 use crate::outbox::{now, Outbox};
@@ -190,14 +190,14 @@ impl Queues {
         }
         if !matches!(
             name.as_str(),
-            "zigbee.zcl" | "zigbee.zdo" | "zigbee.wait" | "zigbee.ota"
+            "zigbee.zcl" | "zigbee.aps" | "zigbee.zdo" | "zigbee.wait" | "zigbee.ota"
         ) {
             return out.cmd_res(
                 key,
                 &id,
                 "refused",
                 Some("unknown"),
-                Some("a Zigbee device takes zigbee.zcl, zigbee.zdo, zigbee.wait and zigbee.ota"),
+                Some("a Zigbee device takes zigbee.zcl, zigbee.aps, zigbee.zdo, zigbee.wait and zigbee.ota"),
                 None,
             );
         }
@@ -462,6 +462,36 @@ async fn run(
                 }
                 None => Ok(("delivered", None)),
             }
+        }
+        // An application payload sent as given: not ZCL, or a reply that
+        // echoes the device's own sequence number.
+        "zigbee.aps" => {
+            let endpoint = int("endpoint")
+                .and_then(|v| u8::try_from(v).ok())
+                .ok_or_else(|| invalid("endpoint is 0 to 255"))?;
+            let profile = int("profile")
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| invalid("profile is 0 to 65535"))?;
+            let cluster = int("cluster")
+                .and_then(|v| u16::try_from(v).ok())
+                .ok_or_else(|| invalid("cluster is 0 to 65535"))?;
+            let payload = p
+                .get("payload")
+                .and_then(Value::as_str)
+                .and_then(b64)
+                .ok_or_else(|| invalid("payload is base64"))?;
+            let request = RawAps {
+                endpoint,
+                source_endpoint: int("src_endpoint")
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(1),
+                profile,
+                cluster,
+                payload,
+                timeout: int("timeout_ms").map(|ms| Duration::from_millis(ms.clamp(100, 120_000))),
+            };
+            host.send_raw(ieee, request).await.map_err(failure)?;
+            Ok(("delivered", None))
         }
         "zigbee.zdo" => {
             let cluster = int("cluster")

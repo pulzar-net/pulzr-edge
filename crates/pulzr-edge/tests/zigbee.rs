@@ -11,7 +11,7 @@ use pulzr_edge::outbox::Outbox;
 use pulzr_edge::radio::{Paths, RadioCtx, RadioModule};
 use serde_json::{json, Value};
 use zigbee_primitives::Ieee;
-use zigbee_sim::{SimConfig, SimDevice, SimNcp, Simulator};
+use zigbee_sim::{Outgoing, SimConfig, SimDevice, SimNcp, Simulator};
 use zigbee_zcl::{attr, cluster_id, Value as Zv};
 
 const TH: Ieee = Ieee(0x00124B0000000001);
@@ -78,6 +78,15 @@ async fn rig_with(ncp: SimNcp, found: Option<&str>) -> Rig {
     let ctx = RadioCtx::new(RADIO, &port, out.clone(), paths)
         .with_firmware(pulzr_edge::config::FirmwareCfg {
             hosts: vec!["assets.example".into()],
+        })
+        .with_zigbee(pulzr_edge::config::ZigbeeCfg {
+            endpoints: vec![pulzr_edge::config::ZigbeeEndpointCfg {
+                endpoint: 0xC5,
+                profile: 0xC25C,
+                device_id: 5,
+                inputs: vec![1],
+                outputs: vec![1],
+            }],
         })
         .with_ncp(found.map(str::to_owned));
     let factory = pulzr_edge::radio::factory("zigbee").expect("a zigbee module in this build");
@@ -255,6 +264,42 @@ async fn end_to_end(ncp: SimNcp, family: &str) {
         (bad["status"].as_str(), bad["reason"].as_str()),
         (Some("refused"), Some("invalid"))
     );
+    // A device library's own profile ([[zigbee.endpoint]]): what the device
+    // sends there goes up as sent with no readings, and zigbee.aps sends a
+    // payload as given, its sequence number included.
+    let text = b"0t01 sa c4.zr.bb 01\r\n";
+    rig.sim.send_from(
+        PLUG,
+        Outgoing {
+            profile: 0xC25C,
+            cluster: 1,
+            source_endpoint: 0xC5,
+            destination_endpoint: 0xC5,
+            payload: text.to_vec(),
+        },
+    );
+    let up = rig
+        .wait(&format!("zigbee:{PLUG}/up"), |v| {
+            v["link"]["zigbee"]["profile"] == 0xC25C
+        })
+        .await;
+    assert_eq!(up["raw"]["b64"], b64(text));
+    assert!(up.get("r").is_none(), "{up}");
+    let reply = b"0s01 c4.zr.ok\r\n";
+    rig.command(
+        PLUG,
+        "c0000006-aps",
+        "zigbee.aps",
+        json!({ "endpoint": 0xC5, "src_endpoint": 0xC5, "profile": 0xC25C, "cluster": 1, "payload": b64(reply) }),
+    );
+    let aps = rig.wait("/cmd/res", |v| v["id"] == "c0000006-aps").await;
+    assert_eq!(aps["status"], "delivered", "{aps}");
+    assert!(rig
+        .sim
+        .snapshot()
+        .received
+        .iter()
+        .any(|(i, o)| *i == PLUG && o.payload == reply));
     // The coordinator takes no network command over MQTT.
     let ieee: Ieee = coordinator.trim_start_matches("zigbee:").parse().unwrap();
     rig.command(

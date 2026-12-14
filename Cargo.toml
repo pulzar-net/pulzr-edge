@@ -15,3 +15,13 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+
+# ponytail: zigbee-bridge#15 (library endpoints, send_raw) until it is
+# released; then bump the zigbee crates and drop this.
+[patch.crates-io]
+zigbee-host = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-bridge = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-zcl = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-zdo = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-primitives = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }
+zigbee-sim = { git = "https://github.com/pulzar-net/zigbee-bridge", branch = "raw-application-frames" }

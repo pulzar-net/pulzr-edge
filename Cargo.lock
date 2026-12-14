@@ -4634,8 +4634,7 @@ dependencies = [
 [[package]]
 name = "zigbee-ash"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc5a1f93c74d39cee8c9908e749a0b266b72d927d243db8ecff4daa4121f1416"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "crc",
  "thiserror",
@@ -4646,8 +4645,7 @@ dependencies = [
 [[package]]
 name = "zigbee-bridge"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "209d2c98b06b3d68bfe85cbaea6f507dcdad48668499ef3703e5a3955f7fdc47"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "lexopt",
  "rumqttc",
@@ -4667,8 +4665,7 @@ dependencies = [
 [[package]]
 name = "zigbee-deconz"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c0c1888aaaea87d17a5a0c1c34e3701b4d30471fb6e54533b1c432fa28d205"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4679,8 +4676,7 @@ dependencies = [
 [[package]]
 name = "zigbee-ezsp"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ad133de8574d5693ce5632e30999eeb9d476a560408ec0ccad300f0a90b281f"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4692,8 +4688,7 @@ dependencies = [
 [[package]]
 name = "zigbee-host"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60e1b7498574612c15b0553f0ce3b424c1df2912c89d9fd291515b10d05394ad"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "aes",
  "crc",
@@ -4716,8 +4711,7 @@ dependencies = [
 [[package]]
 name = "zigbee-primitives"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be981f831591c447eb6604180cf19d758e6a48601bc20d938515af0c27bb02b1"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "serde",
  "thiserror",
@@ -4726,8 +4720,7 @@ dependencies = [
 [[package]]
 name = "zigbee-sim"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aa5c0bf29a0a3dea387a5f6b9c2a008bb0524afcd3bd4c55ed0bb02c644e661"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "thiserror",
  "tokio",
@@ -4745,8 +4738,7 @@ dependencies = [
 [[package]]
 name = "zigbee-zcl"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1c8f29d07cdc773fb040edbf6201df5a3772a22a51026984c1070296db2cf64"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "half",
  "serde",
@@ -4758,8 +4750,7 @@ dependencies = [
 [[package]]
 name = "zigbee-zdo"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d99873c15adac79c51c389447175190c28e4962a93c7db264e6ab5dd4c8a27c"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "serde",
  "thiserror",
@@ -4769,8 +4760,7 @@ dependencies = [
 [[package]]
 name = "zigbee-znp"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17da729e5fb9431a925f7250acfbf657db7957be43d3826f2100be4cacf59c7"
+source = "git+https://github.com/pulzar-net/zigbee-bridge?branch=raw-application-frames#e55ef11c3ec37a4026220590d9eca25a1b5b9255"
 dependencies = [
  "thiserror",
  "tokio",

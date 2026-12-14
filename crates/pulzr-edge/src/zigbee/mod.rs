@@ -9,7 +9,7 @@
 //! - The network's lifecycle (form, restore, permit, channel, leave) comes
 //!   only through [`RadioModule::call`], from a person on the console. The
 //!   network key lives in the radio's file, nowhere else.
-//! - The platform's `zigbee.zcl`, `zigbee.zdo` and `zigbee.wait` commands
+//! - The platform's `zigbee.zcl`, `zigbee.aps`, `zigbee.zdo` and `zigbee.wait` commands
 //!   run in order per device ([`commands`]).
 //! - Topology: last hops and route records as they come, and a walk of
 //!   every router's neighbor and routing tables on a schedule
@@ -330,6 +330,19 @@ impl Zigbee {
             store_path: Some(self.store_path()),
             join,
             ota_dir: Some(ota_dir),
+            endpoints: self
+                .ctx
+                .zigbee
+                .endpoints
+                .iter()
+                .map(|e| zigbee_host::EndpointSpec {
+                    endpoint: e.endpoint,
+                    profile: e.profile,
+                    device_id: e.device_id,
+                    input_clusters: e.inputs.clone(),
+                    output_clusters: e.outputs.clone(),
+                })
+                .collect(),
             ..HostConfig::default()
         };
         let restoring = matches!(mode, StartMode::Restore(_));
@@ -815,7 +828,16 @@ impl Zigbee {
                     );
                 }
                 HostEvent::Frame { ieee, link, frame } => {
-                    let body = up_body(&host, ieee, &link, &frame, &via);
+                    let library = self.ctx.zigbee.endpoints.iter().any(|e| {
+                        e.profile == link.profile && e.endpoint == link.destination_endpoint
+                    });
+                    let mut body = up_body(&host, ieee, &link, &frame, &via);
+                    if library {
+                        // A device library's frame: only it can read it.
+                        if let Some(b) = body.as_object_mut() {
+                            b.remove("r");
+                        }
+                    }
                     self.ctx.out.up_body(&key(ieee), body);
                 }
                 HostEvent::OtaProgress { ieee, percent } => {
