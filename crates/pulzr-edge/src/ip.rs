@@ -10,8 +10,9 @@
 //!   own addresses with their prefixes), never the gateway's own address, the
 //!   subnet's network or broadcast address, or anything beyond the LAN; or to
 //!   an accessory's own address (`[ip] accessory`: the router of a USB
-//!   Ethernet uplink, such as a cellular stick in its router mode); or to a
-//!   device on a network joined for a round (`ip.wifi.join`), while joined;
+//!   Ethernet uplink, such as a cellular stick in its router mode), out of
+//!   that uplink's interface alone, whatever the routes say; or to a device
+//!   on a network joined for a round (`ip.wifi.join`), while joined;
 //! - no redirects followed and no proxy, so an answer cannot send a request
 //!   somewhere else;
 //! - at most 30 s and 48 KiB a request, so an answer fits a 64 KiB message;
@@ -53,14 +54,41 @@ pub struct IpCfg {
     pub lan: Vec<String>,
     /// Single addresses beyond the LAN that are an accessory's own: the
     /// router of a USB Ethernet uplink (a cellular stick in its router mode,
-    /// whose web API is how its codec sets it up).
+    /// whose web API is how its codec sets it up), with the interface it is
+    /// on. A stick's LAN out of the box is often the site's own
+    /// (192.168.1.1), so a request to it goes out that interface only and
+    /// never to whatever else the routes give that address.
     #[serde(default)]
-    pub accessory: Vec<String>,
+    pub accessory: Vec<Accessory>,
     /// The program that joins a Wi-Fi network for a round and leaves it
     /// (PulzrOS `/usr/libexec/pulzr/wifi-join`). Without it `ip.wifi.join` is
     /// refused.
     #[serde(default)]
     pub wifi_join: Option<String>,
+}
+
+/// `{address, device}`, or a bare address that any route may reach.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Accessory {
+    Bound { address: String, device: String },
+    Address(String),
+}
+
+impl Accessory {
+    fn parts(&self) -> (&str, Option<&str>) {
+        match self {
+            Accessory::Bound { address, device } => (address, Some(device)),
+            Accessory::Address(a) => (a, None),
+        }
+    }
+}
+
+/// A network interface's name as Linux allows it.
+fn device_name(d: &str) -> bool {
+    (1..=15).contains(&d.len())
+        && d.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// One of the LAN's subnets: the gateway's address on it and the mask.
@@ -90,12 +118,18 @@ impl IpCfg {
         for s in &self.lan {
             parse_subnet(s)?;
         }
-        for a in &self.accessory {
+        for acc in &self.accessory {
+            let (a, device) = acc.parts();
             let ip: Ipv4Addr = a
                 .parse()
                 .map_err(|_| anyhow::anyhow!("[ip] accessory {a:?}: an IPv4 address"))?;
             if ip.is_unspecified() || ip.is_broadcast() || ip.is_loopback() || ip.is_multicast() {
                 bail!("[ip] accessory {a:?}: a device's address");
+            }
+            if let Some(d) = device {
+                if !device_name(d) {
+                    bail!("[ip] accessory {a:?}: device {d:?} is not an interface name");
+                }
             }
         }
         Ok(())
@@ -108,10 +142,13 @@ impl IpCfg {
             .collect()
     }
 
-    fn accessories(&self) -> Vec<Ipv4Addr> {
+    fn accessories(&self) -> Vec<(Ipv4Addr, Option<String>)> {
         self.accessory
             .iter()
-            .filter_map(|a| a.parse().ok())
+            .filter_map(|a| {
+                let (address, device) = a.parts();
+                Some((address.parse().ok()?, device.map(str::to_string)))
+            })
             .collect()
     }
 }
@@ -129,7 +166,7 @@ pub struct Joined {
 /// Where requests may go now: the LAN, the accessories, and a joined network.
 struct Fence {
     subnets: Vec<Subnet>,
-    accessory: Vec<Ipv4Addr>,
+    accessory: Vec<(Ipv4Addr, Option<String>)>,
     joined: Option<Joined>,
 }
 
@@ -167,7 +204,7 @@ fn allowed(f: &Fence, address: &str) -> Result<Ipv4Addr, Refusal> {
         .map_err(|_| invalid("address is an IPv4 address"))?;
     let n = u32::from(ip);
     let ok = f.subnets.iter().any(|s| on(s, n))
-        || f.accessory.contains(&ip)
+        || f.accessory.iter().any(|(a, _)| *a == ip)
         || f.joined.as_ref().is_some_and(|j| on(&j.subnet, n));
     if !ok {
         return Err(invalid(format!(
@@ -177,12 +214,17 @@ fn allowed(f: &Fence, address: &str) -> Result<Ipv4Addr, Refusal> {
     Ok(ip)
 }
 
-/// `via: "wifi"`: the request goes out the joined network's interface, so an
-/// accessory reachable both over USB and over its Wi-Fi is asked over the
-/// Wi-Fi (proving that way in works before USB is given up).
+/// The interface a request must leave by, if any. `via: "wifi"`: the joined
+/// network's, so an accessory reachable both over USB and over its Wi-Fi is
+/// asked over the Wi-Fi (proving that way in works before USB is given up).
+/// Otherwise an accessory's own, when the gateway named one.
 fn via<'a>(f: &'a Fence, via: Option<&str>, ip: Ipv4Addr) -> Result<Option<&'a str>, Refusal> {
     match via {
-        None => Ok(None),
+        None => Ok(f
+            .accessory
+            .iter()
+            .find(|(a, _)| *a == ip)
+            .and_then(|(_, d)| d.as_deref())),
         Some("wifi") => match &f.joined {
             Some(j) if on(&j.subnet, ip.into()) => Ok(Some(j.iface.as_str())),
             Some(_) => Err(invalid(format!("{ip} is not on the joined network"))),
@@ -344,7 +386,8 @@ async fn tcp(f: &Fence, p: Tcp) -> Answer {
         .transpose()?
         .unwrap_or_default();
     let addr = SocketAddr::from((ip, p.port));
-    let mut s = tokio::time::timeout_at(deadline, tokio::net::TcpStream::connect(addr))
+    let iface = via(f, None, ip)?;
+    let mut s = tokio::time::timeout_at(deadline, connect(addr, iface))
         .await
         .map_err(|_| unreachable(format!("{addr} did not answer")))?
         .map_err(|e| unreachable(format!("{addr}: {e}")))?;
@@ -382,6 +425,9 @@ async fn udp(f: &Fence, p: Udp) -> Answer {
     let sock = tokio::net::UdpSocket::bind("0.0.0.0:0")
         .await
         .map_err(|e| ("failed", "error", e.to_string()))?;
+    if let Some(iface) = via(f, None, ip)? {
+        bind_udp(&sock, iface)?;
+    }
     sock.connect(addr)
         .await
         .map_err(|e| unreachable(format!("{addr}: {e}")))?;
@@ -408,7 +454,100 @@ fn bind(c: reqwest::ClientBuilder, iface: &str) -> Result<reqwest::ClientBuilder
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
 fn bind(_c: reqwest::ClientBuilder, _iface: &str) -> Result<reqwest::ClientBuilder, Refusal> {
-    Err(invalid("via wifi is not supported here"))
+    Err(invalid("binding to an interface is not supported here"))
+}
+
+async fn connect(addr: SocketAddr, iface: Option<&str>) -> std::io::Result<tokio::net::TcpStream> {
+    let Some(iface) = iface else {
+        return tokio::net::TcpStream::connect(addr).await;
+    };
+    let sock = tokio::net::TcpSocket::new_v4()?;
+    bind_tcp(&sock, iface)?;
+    sock.connect(addr).await
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn bind_tcp(sock: &tokio::net::TcpSocket, iface: &str) -> std::io::Result<()> {
+    sock.bind_device(Some(iface.as_bytes()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn bind_tcp(_sock: &tokio::net::TcpSocket, _iface: &str) -> std::io::Result<()> {
+    Err(std::io::Error::other(
+        "binding to an interface is not supported here",
+    ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn bind_udp(sock: &tokio::net::UdpSocket, iface: &str) -> Result<(), Refusal> {
+    sock.bind_device(Some(iface.as_bytes()))
+        .map_err(|e| ("failed", "error", e.to_string()))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn bind_udp(_sock: &tokio::net::UdpSocket, _iface: &str) -> Result<(), Refusal> {
+    Err(invalid("binding to an interface is not supported here"))
+}
+
+// ── A free subnet ────────────────────────────────────────────────────────────
+//
+// `ip.subnet.free`: a /24 nothing on the gateway routes, for an accessory's
+// codec to move the accessory's own LAN to. A cellular stick's LAN out of the
+// box (192.168.1.0/24 on one) is as often as not the site's, and only the
+// gateway knows its routes. From 172.31.0.0/16, which home and office routers
+// leave alone; the first one free, so the answer is the same each time.
+
+const ROUTES: &str = "/proc/net/route";
+
+/// The (network, mask) of each route in a /proc/net/route table, but the
+/// default route, which overlaps everything.
+fn routes(table: &str) -> Vec<(u32, u32)> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let dest = u32::from_str_radix(f.get(1)?, 16).ok()?.swap_bytes();
+            let mask = u32::from_str_radix(f.get(7)?, 16).ok()?.swap_bytes();
+            (mask != 0).then_some((dest & mask, mask))
+        })
+        .collect()
+}
+
+fn free_subnet(f: &Fence, table: &str) -> Option<Ipv4Addr> {
+    let mut taken = routes(table);
+    taken.extend(f.subnets.iter().map(|s| (s.own & s.mask, s.mask)));
+    if let Some(j) = &f.joined {
+        taken.push((j.subnet.own & j.subnet.mask, j.subnet.mask));
+    }
+    taken.extend(f.accessory.iter().map(|(a, _)| (u32::from(*a), u32::MAX)));
+    (1..=254u32)
+        .map(|n| 0xac1f_0000 | (n << 8))
+        .find(|&net| {
+            taken
+                .iter()
+                .all(|&(t, m)| net & m != t && t & 0xffff_ff00 != net)
+        })
+        .map(Ipv4Addr::from)
+}
+
+fn subnet_free(f: &Fence) -> Answer {
+    let table = std::fs::read_to_string(ROUTES).unwrap_or_default();
+    let net = free_subnet(f, &table).ok_or_else(|| {
+        (
+            "failed",
+            "error",
+            "no /24 free in 172.31.0.0/16".to_string(),
+        )
+    })?;
+    let mut d = Map::new();
+    d.insert("subnet".into(), json!(format!("{net}/24")));
+    d.insert(
+        "address".into(),
+        json!(Ipv4Addr::from(u32::from(net) | 1).to_string()),
+    );
+    d.insert("mask".into(), json!("255.255.255.0"));
+    Ok(Some(d))
 }
 
 /// One request, checked and made, with no network joined (the console's
@@ -422,10 +561,11 @@ async fn request_in(f: &Fence, name: &str, p: &Value) -> Answer {
         "ip.http" => http(f, params(p)?).await,
         "ip.tcp" => tcp(f, params(p)?).await,
         "ip.udp" => udp(f, params(p)?).await,
+        "ip.subnet.free" => subnet_free(f),
         _ => Err((
             "refused",
             "unknown",
-            "ip.http, ip.tcp, ip.udp, ip.wifi.join or ip.wifi.leave".into(),
+            "ip.http, ip.tcp, ip.udp, ip.subnet.free, ip.wifi.join or ip.wifi.leave".into(),
         )),
     }
 }
@@ -760,7 +900,7 @@ mod tests {
     #[test]
     fn an_accessory_is_its_one_address() {
         let c = IpCfg {
-            accessory: vec!["192.168.11.1".into()],
+            accessory: vec![Accessory::Address("192.168.11.1".into())],
             ..Default::default()
         };
         assert!(c.validate().is_ok());
@@ -772,7 +912,7 @@ mod tests {
         for bad in ["0.0.0.0", "255.255.255.255", "127.0.0.1", "stick.lan"] {
             assert!(
                 IpCfg {
-                    accessory: vec![bad.into()],
+                    accessory: vec![Accessory::Address(bad.into())],
                     ..Default::default()
                 }
                 .validate()
@@ -780,6 +920,44 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn an_accessory_on_its_interface_goes_out_of_it() {
+        let c: IpCfg = toml::from_str(
+            r#"accessory = [{ address = "192.168.1.1", device = "eth1" }, "192.168.8.1"]"#,
+        )
+        .unwrap();
+        assert!(c.validate().is_ok());
+        let f = Fence::of(&c, None);
+        let ip = |a: &str| a.parse::<Ipv4Addr>().unwrap();
+        assert_eq!(via(&f, None, ip("192.168.1.1")).unwrap(), Some("eth1"));
+        assert_eq!(via(&f, None, ip("192.168.8.1")).unwrap(), None);
+        let bad: IpCfg =
+            toml::from_str(r#"accessory = [{ address = "192.168.1.1", device = "eth1; rm" }]"#)
+                .unwrap();
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn a_free_subnet_is_one_nothing_routes() {
+        // eth0 10.0.0.0/24 and default, usbwan's 192.168.1.0/24, and a
+        // 172.31.1.0/24 someone already has.
+        let table =
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+            eth0\t00000000\t0100000A\t0003\t0\t0\t10\t00000000\t0\t0\t0\n\
+            eth0\t0000000A\t00000000\t0001\t0\t0\t10\t00FFFFFF\t0\t0\t0\n\
+            eth1\t0001A8C0\t00000000\t0001\t0\t0\t21\t00FFFFFF\t0\t0\t0\n\
+            wg0\t00011FAC\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+        let c = IpCfg {
+            lan: vec!["172.31.2.1/24".into()],
+            ..Default::default()
+        };
+        let f = Fence::of(&c, None);
+        assert_eq!(free_subnet(&f, table), Some("172.31.3.0".parse().unwrap()));
+        // A route covering the whole pool leaves none.
+        let all = format!("{table}x\t00001FAC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n");
+        assert_eq!(free_subnet(&f, &all), None);
     }
 
     #[test]
