@@ -2393,7 +2393,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-edge"
-version = "0.5.29"
+version = "0.5.30"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2405,6 +2405,7 @@ dependencies = [
  "libc",
  "matter-controller",
  "matter-model",
+ "pulzr-probe",
  "pulzr-protocol",
  "reqwest",
  "ring",
@@ -2435,7 +2436,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-probe"
-version = "0.5.29"
+version = "0.5.30"
 dependencies = [
  "jsonschema",
  "libc",
@@ -2450,7 +2451,7 @@ dependencies = [
 
 [[package]]
 name = "pulzr-protocol"
-version = "0.5.29"
+version = "0.5.30"
 dependencies = [
  "chrono",
  "jsonschema",

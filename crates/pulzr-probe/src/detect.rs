@@ -477,8 +477,10 @@ impl Context<'_> {
     /// Everything plugged in or on the LAN now. A radio that went away is
     /// simply not listed; the platform notices it is gone by comparing.
     pub fn scan(&self) -> Report {
+        let hcis = sysfs::bluetooth(self.root);
         let mut detected: Vec<Detected> = sysfs::serial_ports(self.root)
             .iter()
+            .filter(|p| !beside_hci(p, &hcis))
             .map(|p| self.serial(p))
             .map(|mut d| {
                 // A radio module was started on it (its file in pulzr-edge's
@@ -495,7 +497,7 @@ impl Context<'_> {
                 d
             })
             .collect();
-        detected.extend(sysfs::bluetooth(self.root).iter().map(|h| self.hci(h)));
+        detected.extend(hcis.iter().map(|h| self.hci(h)));
         let lorawan_claimed = self.claimed.contains(&Protocol::Lorawan);
         if self.spi.is_empty() || lorawan_claimed {
             // Not read this scan: what the last one found stands, its stack's
@@ -540,6 +542,9 @@ impl Context<'_> {
         if self.decisions.assigned.contains_key(id) {
             return Err(format!("{id} is a Modbus adapter; it is never probed"));
         }
+        if beside_hci(&port, &sysfs::bluetooth(self.root)) {
+            return Err(format!("{id} is a Bluetooth adapter's own port; it is never probed"));
+        }
         let dev_path = self.root.join("dev").join(&port.name);
         if sysfs::open_elsewhere(self.root, &dev_path) {
             return Err(format!("{id} is open by another program"));
@@ -558,6 +563,13 @@ impl Context<'_> {
             Outcome::Error(e) => Err(e),
         }
     }
+}
+
+/// A serial port on a USB device that is also a Bluetooth controller (a
+/// dongle's update or console port beside its HCI): the controller's, not a
+/// radio of its own, so it is neither listed nor probed.
+fn beside_hci(port: &sysfs::SerialPort, hcis: &[sysfs::Hci]) -> bool {
+    hcis.iter().any(|h| h.usb.port == port.usb.port)
 }
 
 fn carry(d: &mut Detected, before: &Detected) {

@@ -356,6 +356,16 @@ runs as its own process, `pulzr-edge ip <config.toml>`, with its own buffer
 under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`). SIGHUP re-reads the file's `[ip]` for every request from then on,
 without dropping the broker session or a request in flight.
 
+It also runs mcumgr SMP over an accessory's USB serial port, for a radio
+accessory such as a Bluetooth dongle with an update port beside its HCI:
+`usb.smp.images` (`{usb, wait_s}`, the image list, retried for up to 120 s
+while the port comes back) and `usb.smp.upload` (`{usb, url, sha256, size}`:
+the image fetched under `[firmware]` as `ble.smp.upload` fetches one, then
+uploaded, marked for a test boot and reset). `usb` is the accessory's USB id
+(`vid`, `pid`, and `serial` or `port`), matched against the serial ports
+pulzr-probe sees. The framing is Zephyr's SMP console: base64 lines of at
+most 127 bytes, CRC-16/XMODEM, 256-byte chunks.
+
 ```toml
 [ip]
 lan = ["192.168.8.1/24", "10.0.0.2/24"]   # the gateway's addresses on the LAN, with their prefixes

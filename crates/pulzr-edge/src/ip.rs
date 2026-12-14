@@ -19,6 +19,9 @@
 //! - nothing of a request or its answer in the log: a device's login rides in
 //!   them.
 //!
+//! It also runs `usb.smp.*` for a radio accessory's USB update port
+//! (`crate::usb_smp`).
+//!
 //! Runs as its own process, `pulzr-edge ip <config.toml>`, with its own buffer
 //! and MQTT session (client id `<adapter>-ip`) under the same adapter.
 
@@ -1078,13 +1081,30 @@ pub struct Router {
     cfg: Arc<std::sync::RwLock<Arc<IpCfg>>>,
     joined: Arc<Mutex<Option<Joined>>>,
     queues: Mutex<HashMap<String, mpsc::Sender<Job>>>,
+    /// `[firmware]` hosts and where the image being installed is kept, for
+    /// an accessory's `usb.smp.upload`.
+    firmware: Arc<(crate::config::FirmwareCfg, Option<std::path::PathBuf>)>,
+}
+
+/// The jobs this runs: IP requests, and SMP to an accessory's USB port.
+fn ours(name: &str) -> bool {
+    name.starts_with("ip.") || name.starts_with("usb.smp.")
 }
 
 /// One of a device's jobs, with whatever network is joined.
-async fn run_job(cfg: &IpCfg, joined: &Mutex<Option<Joined>>, name: &str, p: &Value) -> Answer {
+async fn run_job(
+    cfg: &IpCfg,
+    joined: &Mutex<Option<Joined>>,
+    firmware: &(crate::config::FirmwareCfg, Option<std::path::PathBuf>),
+    name: &str,
+    p: &Value,
+) -> Answer {
     match name {
         "ip.wifi.join" => wifi_join(cfg, joined, p).await,
         "ip.wifi.leave" => wifi_leave(cfg, joined).await,
+        _ if name.starts_with("usb.smp.") => {
+            crate::usb_smp::run(&firmware.0, firmware.1.as_deref(), name, p).await
+        }
         _ => {
             let now = joined.lock().unwrap().clone();
             request_in(&Fence::of(cfg, now), name, p).await
@@ -1098,7 +1118,19 @@ impl Router {
             cfg: Arc::new(std::sync::RwLock::new(Arc::new(cfg))),
             joined: Arc::new(Mutex::new(None)),
             queues: Mutex::new(HashMap::new()),
+            firmware: Arc::new(Default::default()),
         }
+    }
+
+    /// The `[firmware]` hosts `usb.smp.upload` fetches from, and the
+    /// directory the image being installed is kept in.
+    pub fn with_firmware(
+        mut self,
+        firmware: crate::config::FirmwareCfg,
+        images: std::path::PathBuf,
+    ) -> Self {
+        self.firmware = Arc::new((firmware, Some(images)));
+        self
     }
 
     /// New `[ip]` settings for the jobs that start from now on.
@@ -1118,6 +1150,7 @@ impl Router {
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let (cfg, out, k) = (self.cfg.clone(), out.clone(), key.to_string());
         let joined = self.joined.clone();
+        let firmware = self.firmware.clone();
         tokio::spawn(async move {
             while let Some(job) = rx.recv().await {
                 if job.expires.is_some_and(|t| t < now()) {
@@ -1125,7 +1158,7 @@ impl Router {
                     continue;
                 }
                 let now_cfg = cfg.read().unwrap().clone();
-                match run_job(&now_cfg, &joined, &job.name, &job.params).await {
+                match run_job(&now_cfg, &joined, &firmware, &job.name, &job.params).await {
                     Ok(Some(d)) => out.cmd_res(&k, &job.id, "ok", None, None, Some(d)),
                     Ok(None) => out.cmd_res(&k, &job.id, "delivered", None, None, None),
                     Err((status, reason, detail)) => {
@@ -1143,7 +1176,7 @@ impl Router {
     fn handle(&self, out: &Outbox, key: &str, cmd: proto::Cmd) {
         let id = String::from(cmd.id.clone());
         let name = String::from(cmd.name.clone());
-        if !name.starts_with("ip.") {
+        if !ours(&name) {
             return; // a command for whatever else speaks for this key
         }
         if cmd.v != proto::v1() {
@@ -1193,11 +1226,7 @@ impl crate::mqtt::Dispatch for Arc<Router> {
             Ok(v) => v,
             Err(_) => return tracing::warn!(topic, "command is not JSON"),
         };
-        if !raw
-            .get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|n| n.starts_with("ip."))
-        {
+        if !raw.get("name").and_then(Value::as_str).is_some_and(ours) {
             return;
         }
         match serde_json::from_value::<proto::Cmd>(raw.clone()) {
@@ -1541,6 +1570,7 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
         let e = run_job(
             &c,
             &joined,
+            &Default::default(),
             "ip.tcp",
             &json!({"address": "127.0.0.1", "port": 9}),
         )
@@ -1550,6 +1580,7 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
         let d = run_job(
             &c,
             &joined,
+            &Default::default(),
             "ip.wifi.join",
             &json!({"ssid": "pz-stick", "key": "0123456789abcdef", "hidden": true, "window_s": 60}),
         )
@@ -1572,6 +1603,7 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
         let d = run_job(
             &c,
             &joined,
+            &Default::default(),
             "ip.http",
             &json!({"address": "127.0.0.1", "port": port, "method": "GET", "path": "/"}),
         )
@@ -1583,9 +1615,15 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
             "a device on the joined network is reachable"
         );
         assert_eq!(
-            run_job(&c, &joined, "ip.wifi.leave", &json!({}))
-                .await
-                .unwrap(),
+            run_job(
+                &c,
+                &joined,
+                &Default::default(),
+                "ip.wifi.leave",
+                &json!({})
+            )
+            .await
+            .unwrap(),
             None
         );
         assert!(dir.join("stopped").exists());
@@ -1597,9 +1635,15 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
     async fn a_join_is_checked_first() {
         let none = IpCfg::default();
         let joined = Mutex::new(None);
-        let e = run_job(&none, &joined, "ip.wifi.join", &json!({"ssid": "x"}))
-            .await
-            .unwrap_err();
+        let e = run_job(
+            &none,
+            &joined,
+            &Default::default(),
+            "ip.wifi.join",
+            &json!({"ssid": "x"}),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.1, "unknown", "no join program: no joins");
         let c = IpCfg {
             wifi_join: Some("false".into()),
@@ -1611,12 +1655,20 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
             json!({"ssid": "x", "security": "wep", "key": "0123456789"}),
             json!({"ssid": "x", "security": "psk2"}),
         ] {
-            let e = run_job(&c, &joined, "ip.wifi.join", &p).await.unwrap_err();
+            let e = run_job(&c, &joined, &Default::default(), "ip.wifi.join", &p)
+                .await
+                .unwrap_err();
             assert_eq!(e.1, "invalid", "{p}");
         }
-        let e = run_job(&c, &joined, "ip.wifi.join", &json!({"ssid": "x"}))
-            .await
-            .unwrap_err();
+        let e = run_job(
+            &c,
+            &joined,
+            &Default::default(),
+            "ip.wifi.join",
+            &json!({"ssid": "x"}),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.1, "undeliverable", "the program failed");
     }
 

@@ -18,8 +18,9 @@ modbus = ["dep:tokio-modbus", "dep:tokio-serial"]
 # Bluetooth LE (`pulzr-edge ble`); little-endian machines only (bt-hci).
 ble = ["dep:bluetooth-adv", "dep:bluetooth-host", "dep:ciborium", "dep:sha2", "dep:ring"]
 # Requests to devices on the LAN for their codecs (`pulzr-edge ip`):
-# ip.http, ip.tcp and ip.udp.
-ip = ["dep:reqwest", "dep:libc"]
+# ip.http, ip.tcp and ip.udp; and SMP to an accessory's USB serial port
+# (usb.smp.*), found from sysfs as pulzr-probe finds radios.
+ip = ["dep:reqwest", "dep:libc", "dep:tokio-serial", "dep:ciborium", "dep:sha2", "dep:pulzr-probe"]
 # The Modbus TCP device simulator (`pulzr-edge-sim`, the `sim` module).
 sim = ["modbus", "tokio-modbus/tcp-server"]
 # Zigbee coordinators as a radio module (`pulzr-edge radio serve`), on
@@ -59,6 +60,7 @@ required-features = ["ble"]
 
 [dependencies]
 pulzr-protocol = { path = "../pulzr-protocol" }
+pulzr-probe = { path = "../pulzr-probe", default-features = false, optional = true }
 anyhow = "1"
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

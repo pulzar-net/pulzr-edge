@@ -380,7 +380,10 @@ async fn run_ip(path: PathBuf, cfg: Config) -> Result<()> {
     )?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), %adapter, subnets = ip.lan.len(), "pulzr-edge ip starting");
     let (stop_tx, stop_rx) = watch::channel(false);
-    let router = Arc::new(pulzr_edge::ip::Router::new(ip));
+    let router = Arc::new(pulzr_edge::ip::Router::new(ip).with_firmware(
+        cfg.firmware.clone(),
+        cfg.state_dir.join("ip").join("images"),
+    ));
     let opts = mqtt::options(&cfg.broker, &format!("{adapter}-ip")).context("broker options")?;
     let session = tokio::spawn(mqtt::run(
         opts,

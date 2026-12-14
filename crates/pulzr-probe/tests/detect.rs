@@ -583,6 +583,29 @@ fn identify_is_a_persons_probe_of_a_port_nobody_named() {
 }
 
 #[test]
+fn a_bluetooth_dongles_own_serial_port_is_never_a_radio() {
+    let f = Fixture::new();
+    // A BU840XE on its own firmware: an HCI and, on the same USB device, the
+    // mcumgr port it is updated through.
+    let dongle = Usb::new("1-1.3", "2fe3", "000b")
+        .product("BU840XE Long Range")
+        .serial("F1A03527780757A6");
+    f.hci(&dongle, "hci1");
+    f.tty(&dongle, 1, "ttyACM0");
+    let bench = Bench::default().answering("ttyACM0", ProbeKind::Ezsp, "7.4.4.0");
+    let run = Run::new(&bench);
+    let r = run.scan(&f);
+    assert_eq!(r.detected.len(), 1, "{r:?}");
+    assert_eq!(r.detected[0].path, None, "only the HCI: {r:?}");
+    assert!(run
+        .ctx(&f, 1)
+        .identify("usb-2fe3_000b-f1a03527780757a6.1")
+        .unwrap_err()
+        .contains("Bluetooth"));
+    assert!(bench.asked.borrow().is_empty());
+}
+
+#[test]
 fn replugging_keeps_the_radio_and_does_not_ask_again() {
     let f = Fixture::new();
     f.tty(&zbt1("1-1.2"), 0, "ttyUSB0");
