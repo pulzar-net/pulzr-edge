@@ -491,17 +491,50 @@ fn bind_udp(_sock: &tokio::net::UdpSocket, _iface: &str) -> Result<(), Refusal> 
 
 // ── A free subnet ────────────────────────────────────────────────────────────
 //
-// `ip.subnet.free`: a /24 nothing on the gateway routes, for an accessory's
-// codec to move the accessory's own LAN to. A cellular stick's LAN out of the
-// box (192.168.1.0/24 on one) is as often as not the site's, and only the
-// gateway knows its routes. From 172.31.0.0/16, which home and office routers
-// leave alone; the first one free, so the answer is the same each time.
+// `ip.subnet.free`: a /24 for an accessory's own LAN that no network the
+// gateway can find is on. A cellular stick's LAN out of the box
+// (192.168.1.0/24 on one) is as often as not the site's, and so is any one
+// range picked ahead of time: a gateway goes on whatever network it is given.
+// The stick's subnet is a connected route here, and beats the default route,
+// so a site network of the same prefix would be shadowed by it.
+//
+// So the gateway looks, and avoids:
+//
+//   routes        every prefix it routes, on any device but the stick's own
+//   subnets       the LAN's and a joined network's
+//   resolvers     the DNS servers its uplinks were given
+//   connections   private addresses its own and its LAN's traffic goes to
+//   hops          private routers on the way out of each uplink: a TTL probe
+//                 toward 1.1.1.1 (UDP, IP_RECVERR, as an unprivileged
+//                 traceroute), which is what finds a site's 192.168.1.1
+//                 behind the 10.0.0.1 an uplink is given
+//
+// A prefix it routes is avoided as it is. An address it only saw is avoided
+// with its /16, since a site's network around it may be wider than a /24.
+//
+// The stick's own subnet is kept when none of that clashes with it (`same`).
+// Otherwise a /24 is picked from 198.18.0.0/15, which RFC 2544 reserves and
+// no site is assigned, then from 10.0.0.0/8, starting at a place the
+// accessory's key gives, so it is the same each time and two accessories on
+// one gateway start apart.
 
 const ROUTES: &str = "/proc/net/route";
+const CONNTRACK: &str = "/proc/net/nf_conntrack";
+const RESOLVERS: [&str; 2] = ["/tmp/resolv.conf.d/resolv.conf.auto", "/etc/resolv.conf"];
+const PROBE_TO: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
+const PROBE_TTL: u8 = 6;
+const PROBE_WAIT: Duration = Duration::from_millis(1500);
+const CONNTRACK_LINES: usize = 20_000;
 
-/// The (network, mask) of each route in a /proc/net/route table, but the
-/// default route, which overlaps everything.
-fn routes(table: &str) -> Vec<(u32, u32)> {
+/// A route in a /proc/net/route table.
+#[derive(Debug, Clone, PartialEq)]
+struct Route {
+    dev: String,
+    net: u32,
+    mask: u32,
+}
+
+fn routes(table: &str) -> Vec<Route> {
     table
         .lines()
         .skip(1)
@@ -509,44 +542,370 @@ fn routes(table: &str) -> Vec<(u32, u32)> {
             let f: Vec<&str> = l.split_whitespace().collect();
             let dest = u32::from_str_radix(f.get(1)?, 16).ok()?.swap_bytes();
             let mask = u32::from_str_radix(f.get(7)?, 16).ok()?.swap_bytes();
-            (mask != 0).then_some((dest & mask, mask))
+            Some(Route {
+                dev: f.first()?.to_string(),
+                net: dest & mask,
+                mask,
+            })
         })
         .collect()
 }
 
-fn free_subnet(f: &Fence, table: &str) -> Option<Ipv4Addr> {
-    let mut taken = routes(table);
-    taken.extend(f.subnets.iter().map(|s| (s.own & s.mask, s.mask)));
-    if let Some(j) = &f.joined {
-        taken.push((j.subnet.own & j.subnet.mask, j.subnet.mask));
-    }
-    taken.extend(f.accessory.iter().map(|(a, _)| (u32::from(*a), u32::MAX)));
-    (1..=254u32)
-        .map(|n| 0xac1f_0000 | (n << 8))
-        .find(|&net| {
-            taken
-                .iter()
-                .all(|&(t, m)| net & m != t && t & 0xffff_ff00 != net)
-        })
-        .map(Ipv4Addr::from)
+/// Where an address was seen, for the answer's `clash`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seen {
+    Resolver,
+    Connection,
+    Hop,
 }
 
-fn subnet_free(f: &Fence) -> Answer {
+impl Seen {
+    fn says(self) -> &'static str {
+        match self {
+            Seen::Resolver => "a DNS server an uplink was given",
+            Seen::Connection => "an address traffic goes to",
+            Seen::Hop => "a router on the way out",
+        }
+    }
+}
+
+/// Addresses a site may own: RFC 1918 and 198.18.0.0/15.
+fn private(ip: Ipv4Addr) -> bool {
+    ip.is_private() || u32::from(ip) & 0xfffe_0000 == 0xc612_0000
+}
+
+fn nameservers(text: &str) -> Vec<Ipv4Addr> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .filter_map(|a| a.trim().parse().ok())
+        .collect()
+}
+
+fn connections(text: &str) -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = text
+        .lines()
+        .take(CONNTRACK_LINES)
+        .flat_map(|l| l.split_whitespace())
+        .filter_map(|w| w.strip_prefix("src=").or_else(|| w.strip_prefix("dst=")))
+        .filter_map(|a| a.parse().ok())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn overlaps((a, ma): (u32, u32), (b, mb): (u32, u32)) -> bool {
+    let m = ma & mb;
+    a & m == b & m
+}
+
+fn show((net, mask): (u32, u32)) -> String {
+    format!("{}/{}", Ipv4Addr::from(net), mask.count_ones())
+}
+
+/// What the gateway found, for one accessory.
+struct Survey<'a> {
+    /// The accessory asking: its address and device.
+    own: Option<(Ipv4Addr, Option<&'a str>)>,
+    routes: Vec<Route>,
+    seen: Vec<(Ipv4Addr, Seen)>,
+    seed: &'a str,
+}
+
+#[derive(Debug, PartialEq)]
+struct Choice {
+    net: u32,
+    same: bool,
+    clash: Option<String>,
+}
+
+const MASK24: u32 = 0xffff_ff00;
+const MASK16: u32 = 0xffff_0000;
+
+/// Every prefix to keep clear of, with why.
+fn taken(f: &Fence, s: &Survey) -> Vec<((u32, u32), String)> {
+    let own_dev = s.own.and_then(|(_, d)| d);
+    let own_net = s.own.map(|(a, _)| u32::from(a) & MASK24);
+    let mut out = Vec::new();
+    for r in &s.routes {
+        // The default route overlaps everything; the stick's own device holds
+        // the stick's own subnet.
+        if r.mask == 0 || Some(r.dev.as_str()) == own_dev {
+            continue;
+        }
+        out.push(((r.net, r.mask), format!("routed out of {}", r.dev)));
+    }
+    for sub in &f.subnets {
+        out.push(((sub.own & sub.mask, sub.mask), "the LAN's".to_string()));
+    }
+    if let Some(j) = &f.joined {
+        let sub = &j.subnet;
+        out.push((
+            (sub.own & sub.mask, sub.mask),
+            "a joined network's".to_string(),
+        ));
+    }
+    for (a, _) in &f.accessory {
+        if Some(*a) != s.own.map(|(o, _)| o) {
+            out.push(((u32::from(*a) & MASK24, MASK24), format!("accessory {a}'s")));
+        }
+    }
+    for &(ip, how) in &s.seen {
+        if !private(ip) {
+            continue;
+        }
+        let n = u32::from(ip);
+        // On the stick's own subnet, a resolver or a connection is the stick
+        // (traffic to that /24 goes to it). A hop is not: it was seen out of
+        // another uplink, so a site network really is there.
+        if how != Seen::Hop && Some(n & MASK24) == own_net {
+            continue;
+        }
+        out.push(((n & MASK16, MASK16), format!("{ip} is {}", how.says())));
+    }
+    out
+}
+
+fn fnv(s: &str) -> u32 {
+    s.bytes().fold(0x811c_9dc5u32, |h, b| {
+        (h ^ b as u32).wrapping_mul(0x0100_0193)
+    })
+}
+
+fn choose(f: &Fence, s: &Survey) -> Option<Choice> {
+    let taken = taken(f, s);
+    let clear = |net: u32| {
+        taken
+            .iter()
+            .find(|(t, _)| overlaps(*t, (net, MASK24)))
+            .map(|(t, why)| format!("{} overlaps {} ({why})", show((net, MASK24)), show(*t)))
+    };
+    let mut clash = None;
+    if let Some((a, _)) = s.own {
+        let net = u32::from(a) & MASK24;
+        match clear(net) {
+            None => {
+                return Some(Choice {
+                    net,
+                    same: true,
+                    clash: None,
+                })
+            }
+            Some(why) => clash = Some(why),
+        }
+    }
+    let h = fnv(s.seed);
+    // 198.18.0.0/15 first (512 /24s), then 10.0.0.0/8 (65536).
+    let pools: [(u32, u32); 2] = [(0xc612_0000, 512), (0x0a00_0000, 65536)];
+    pools.iter().find_map(|&(base, len)| {
+        (0..len)
+            .map(|i| base | (((h.wrapping_add(i)) % len) << 8))
+            .find(|&net| clear(net).is_none())
+            .map(|net| Choice {
+                net,
+                same: false,
+                clash: clash.clone(),
+            })
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubnetFree {
+    address: Option<String>,
+    seed: Option<String>,
+    #[allow(dead_code)]
+    label: Option<String>,
+}
+
+/// The private routers on the way out of each uplink (a device with a default
+/// route, not an accessory's).
+async fn probe_uplinks(f: &Fence, routes: &[Route]) -> Vec<Ipv4Addr> {
+    let mut devs: Vec<String> = routes
+        .iter()
+        .filter(|r| r.mask == 0)
+        .filter(|r| {
+            !f.accessory
+                .iter()
+                .any(|(_, d)| d.as_deref() == Some(r.dev.as_str()))
+        })
+        .map(|r| r.dev.clone())
+        .collect();
+    devs.sort();
+    devs.dedup();
+    let mut out = Vec::new();
+    for dev in devs {
+        match tokio::task::spawn_blocking(move || hops(&dev, PROBE_TO, PROBE_TTL, PROBE_WAIT)).await
+        {
+            Ok(found) => out.extend(found),
+            Err(e) => tracing::warn!("a hop probe failed: {e}"),
+        }
+    }
+    out
+}
+
+/// A traceroute out of one device: one UDP socket per TTL, each asking for
+/// its ICMP errors (IP_RECVERR), whose offender is the router that dropped
+/// it. Needs no raw socket.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn hops(dev: &str, to: Ipv4Addr, max_ttl: u8, wait: Duration) -> Vec<Ipv4Addr> {
+    use std::os::fd::AsRawFd;
+    let mut socks = Vec::new();
+    for ttl in 1..=max_ttl {
+        let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        let fd = sock.as_raw_fd();
+        let on: libc::c_int = 1;
+        let ttl_v: libc::c_int = ttl as libc::c_int;
+        // SAFETY: setsockopt with valid pointers and lengths for each option.
+        let ok = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_BINDTODEVICE,
+                dev.as_ptr() as *const libc::c_void,
+                dev.len() as libc::socklen_t,
+            ) == 0
+                && libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_IP,
+                    libc::IP_TTL,
+                    &ttl_v as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                ) == 0
+                && libc::setsockopt(
+                    fd,
+                    libc::IPPROTO_IP,
+                    libc::IP_RECVERR,
+                    &on as *const _ as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                ) == 0
+        };
+        if !ok || sock.send_to(&[0], (to, 33434 + ttl as u16)).is_err() {
+            continue;
+        }
+        let _ = sock.set_nonblocking(true);
+        socks.push(sock);
+    }
+    let until = std::time::Instant::now() + wait;
+    let mut found = Vec::new();
+    let mut done = vec![false; socks.len()];
+    while std::time::Instant::now() < until && done.iter().any(|d| !d) {
+        for (i, sock) in socks.iter().enumerate() {
+            if done[i] {
+                continue;
+            }
+            if let Some(ip) = offender(sock.as_raw_fd()) {
+                found.push(ip);
+                done[i] = true;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    found
+}
+
+/// The offender of the ICMP error queued on a socket, if one is.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn offender(fd: libc::c_int) -> Option<Ipv4Addr> {
+    let mut buf = [0u8; 64];
+    let mut ctrl = [0u8; 512];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr() as *mut libc::c_void,
+        iov_len: buf.len(),
+    };
+    // SAFETY: msghdr is plain data; every pointer in it is to a live buffer
+    // above, and recvmsg writes within the lengths given.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = ctrl.as_mut_ptr() as *mut libc::c_void;
+        msg.msg_controllen = ctrl.len() as _;
+        if libc::recvmsg(fd, &mut msg, libc::MSG_ERRQUEUE | libc::MSG_DONTWAIT) < 0 {
+            return None;
+        }
+        let mut c = libc::CMSG_FIRSTHDR(&msg);
+        while !c.is_null() {
+            if (*c).cmsg_level == libc::IPPROTO_IP && (*c).cmsg_type == libc::IP_RECVERR {
+                let ee = libc::CMSG_DATA(c) as *const libc::sock_extended_err;
+                if (*ee).ee_origin == libc::SO_EE_ORIGIN_ICMP {
+                    let sin = ee.add(1) as *const libc::sockaddr_in;
+                    if (*sin).sin_family as libc::c_int == libc::AF_INET {
+                        return Some(Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr)));
+                    }
+                }
+            }
+            c = libc::CMSG_NXTHDR(&msg, c);
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn hops(_dev: &str, _to: Ipv4Addr, _max_ttl: u8, _wait: Duration) -> Vec<Ipv4Addr> {
+    Vec::new()
+}
+
+async fn subnet_free(f: &Fence, p: SubnetFree) -> Answer {
+    let own = match &p.address {
+        None => None,
+        Some(a) => {
+            let ip: Ipv4Addr = a
+                .parse()
+                .map_err(|_| invalid("address is an IPv4 address"))?;
+            let acc = f
+                .accessory
+                .iter()
+                .find(|(x, _)| *x == ip)
+                .ok_or_else(|| invalid(format!("{ip} is not an accessory of this gateway")))?;
+            Some((ip, acc.1.as_deref()))
+        }
+    };
     let table = std::fs::read_to_string(ROUTES).unwrap_or_default();
-    let net = free_subnet(f, &table).ok_or_else(|| {
+    let routes = routes(&table);
+    let mut seen: Vec<(Ipv4Addr, Seen)> = Vec::new();
+    for path in RESOLVERS {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        seen.extend(nameservers(&text).into_iter().map(|a| (a, Seen::Resolver)));
+    }
+    let ct = std::fs::read_to_string(CONNTRACK).unwrap_or_default();
+    seen.extend(connections(&ct).into_iter().map(|a| (a, Seen::Connection)));
+    seen.extend(
+        probe_uplinks(f, &routes)
+            .await
+            .into_iter()
+            .map(|a| (a, Seen::Hop)),
+    );
+    let seed = p.seed.unwrap_or_default();
+    let survey = Survey {
+        own,
+        routes,
+        seen,
+        seed: &seed,
+    };
+    let c = choose(f, &survey).ok_or_else(|| {
         (
             "failed",
             "error",
-            "no /24 free in 172.31.0.0/16".to_string(),
+            "no /24 free in 198.18.0.0/15 or 10.0.0.0/8".to_string(),
         )
     })?;
     let mut d = Map::new();
-    d.insert("subnet".into(), json!(format!("{net}/24")));
+    d.insert(
+        "subnet".into(),
+        json!(format!("{}/24", Ipv4Addr::from(c.net))),
+    );
     d.insert(
         "address".into(),
-        json!(Ipv4Addr::from(u32::from(net) | 1).to_string()),
+        json!(Ipv4Addr::from(c.net | 1).to_string()),
     );
     d.insert("mask".into(), json!("255.255.255.0"));
+    d.insert("same".into(), json!(c.same));
+    if let Some(why) = c.clash {
+        d.insert("clash".into(), json!(why));
+    }
     Ok(Some(d))
 }
 
@@ -561,7 +920,7 @@ async fn request_in(f: &Fence, name: &str, p: &Value) -> Answer {
         "ip.http" => http(f, params(p)?).await,
         "ip.tcp" => tcp(f, params(p)?).await,
         "ip.udp" => udp(f, params(p)?).await,
-        "ip.subnet.free" => subnet_free(f),
+        "ip.subnet.free" => subnet_free(f, params(p)?).await,
         _ => Err((
             "refused",
             "unknown",
@@ -939,25 +1298,156 @@ mod tests {
         assert!(bad.validate().is_err());
     }
 
+    // Bench Pi 3's: eth0 is given 10.0.0.0/24 by a router that is itself
+    // behind the site's 192.168.1.1; the stick is on eth1 at its factory
+    // 192.168.1.1, and the tunnel is wg0.
+    const BENCH: &str =
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
+        eth0\t00000000\t0100000A\t0003\t0\t0\t10\t00000000\t0\t0\t0\n\
+        eth1\t00000000\t0101A8C0\t0003\t0\t0\t21\t00000000\t0\t0\t0\n\
+        eth0\t0000000A\t00000000\t0001\t0\t0\t10\t00FFFFFF\t0\t0\t0\n\
+        wg0\t01006064\t00000000\t0005\t0\t0\t0\tFFFFFFFF\t0\t0\t0\n\
+        eth1\t0001A8C0\t00000000\t0001\t0\t0\t21\t00FFFFFF\t0\t0\t0\n";
+
+    fn stick() -> IpCfg {
+        toml::from_str(r#"accessory = [{ address = "192.168.1.1", device = "eth1" }]"#).unwrap()
+    }
+
+    fn survey<'a>(
+        own: Option<(&str, &'a str)>,
+        seen: Vec<(&str, Seen)>,
+        seed: &'a str,
+    ) -> Survey<'a> {
+        Survey {
+            own: own.map(|(a, d)| (a.parse().unwrap(), Some(d))),
+            routes: routes(BENCH),
+            seen: seen
+                .into_iter()
+                .map(|(a, h)| (a.parse().unwrap(), h))
+                .collect(),
+            seed,
+        }
+    }
+
+    fn at(c: &Choice) -> String {
+        Ipv4Addr::from(c.net).to_string()
+    }
+
     #[test]
-    fn a_free_subnet_is_one_nothing_routes() {
-        // eth0 10.0.0.0/24 and default, usbwan's 192.168.1.0/24, and a
-        // 172.31.1.0/24 someone already has.
-        let table =
-            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n\
-            eth0\t00000000\t0100000A\t0003\t0\t0\t10\t00000000\t0\t0\t0\n\
-            eth0\t0000000A\t00000000\t0001\t0\t0\t10\t00FFFFFF\t0\t0\t0\n\
-            eth1\t0001A8C0\t00000000\t0001\t0\t0\t21\t00FFFFFF\t0\t0\t0\n\
-            wg0\t00011FAC\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
-        let c = IpCfg {
-            lan: vec!["172.31.2.1/24".into()],
-            ..Default::default()
-        };
+    fn a_stick_on_the_sites_own_network_moves() {
+        let f = Fence::of(&stick(), None);
+        // The probe out of eth0 met 10.0.0.1, then the site's 192.168.1.1.
+        let s = survey(
+            Some(("192.168.1.1", "eth1")),
+            vec![("10.0.0.1", Seen::Hop), ("192.168.1.1", Seen::Hop)],
+            "acc:1",
+        );
+        let c = choose(&f, &s).unwrap();
+        assert!(!c.same);
+        assert!(c
+            .clash
+            .as_deref()
+            .unwrap()
+            .contains("192.168.1.1 is a router on the way out"));
+        assert_eq!(
+            c.net & 0xfffe_0000,
+            0xc612_0000,
+            "from 198.18.0.0/15: {}",
+            at(&c)
+        );
+    }
+
+    #[test]
+    fn a_stick_nothing_clashes_with_stays() {
+        let f = Fence::of(&stick(), None);
+        // Its own route is on its own device, and the gateway talking to it
+        // is no site network.
+        let s = survey(
+            Some(("192.168.1.1", "eth1")),
+            vec![
+                ("10.0.0.1", Seen::Hop),
+                ("192.168.1.1", Seen::Connection),
+                ("192.168.1.1", Seen::Resolver),
+            ],
+            "acc:1",
+        );
+        let c = choose(&f, &s).unwrap();
+        assert_eq!(
+            (c.same, at(&c).as_str(), c.clash),
+            (true, "192.168.1.0", None)
+        );
+    }
+
+    #[test]
+    fn the_pick_is_steady_and_differs_by_accessory() {
+        let f = Fence::of(&stick(), None);
+        let hop = || vec![("192.168.1.1", Seen::Hop)];
+        let a = choose(&f, &survey(Some(("192.168.1.1", "eth1")), hop(), "acc:1")).unwrap();
+        let again = choose(&f, &survey(Some(("192.168.1.1", "eth1")), hop(), "acc:1")).unwrap();
+        let b = choose(&f, &survey(Some(("192.168.1.1", "eth1")), hop(), "acc:2")).unwrap();
+        assert_eq!(a.net, again.net);
+        assert_ne!(a.net, b.net);
+    }
+
+    #[test]
+    fn whatever_the_gateway_found_is_avoided() {
+        // The LAN, routes, another accessory, a resolver's /16 and a
+        // connection's /16, with every 198.18 /24 that is left taken by a
+        // route, so the pick falls through to 10/8 and must miss 10.0/16
+        // (eth0's route, widened by the hop at 10.0.0.1) and 10.20/16.
+        let c: IpCfg = toml::from_str(
+            r#"lan = ["10.30.0.1/16"]
+accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.1", device = "eth2" }]"#,
+        )
+        .unwrap();
         let f = Fence::of(&c, None);
-        assert_eq!(free_subnet(&f, table), Some("172.31.3.0".parse().unwrap()));
-        // A route covering the whole pool leaves none.
-        let all = format!("{table}x\t00001FAC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n");
-        assert_eq!(free_subnet(&f, &all), None);
+        let mut s = survey(
+            None,
+            vec![
+                ("10.0.0.1", Seen::Hop),
+                ("10.20.5.5", Seen::Resolver),
+                ("10.50.0.9", Seen::Connection),
+            ],
+            "",
+        );
+        s.routes.push(Route {
+            dev: "x".into(),
+            net: 0xc612_0000,
+            mask: 0xfffe_0000,
+        });
+        for seed in ["", "a", "b", "acc:1", "acc:2", "zz"] {
+            s.seed = seed;
+            let got = choose(&f, &s).unwrap();
+            let net16 = got.net & MASK16;
+            assert_eq!(got.net >> 24, 10, "{}", at(&got));
+            for bad in [
+                0x0a00_0000,
+                0x0a14_0000,
+                0x0a1e_0000,
+                0x0a28_0000,
+                0x0a32_0000,
+            ] {
+                assert_ne!(net16, bad, "{} with seed {seed:?}", at(&got));
+            }
+        }
+    }
+
+    #[test]
+    fn readers() {
+        assert_eq!(
+            nameservers("# Interface wan\nnameserver 8.8.8.8\nnameserver 10.0.0.1\nsearch lan\n"),
+            vec![Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(10, 0, 0, 1)]
+        );
+        let ct = "ipv4 2 tcp 6 300 ESTABLISHED src=100.96.0.1 dst=192.168.5.20 sport=1 dport=22 \
+                  src=192.168.5.20 dst=100.96.0.1 sport=22 dport=1 [ASSURED]\n";
+        assert_eq!(
+            connections(ct),
+            vec![Ipv4Addr::new(100, 96, 0, 1), Ipv4Addr::new(192, 168, 5, 20)]
+        );
+        assert!(private("198.19.4.1".parse().unwrap()) && !private("100.96.0.1".parse().unwrap()));
+        assert!(routes(BENCH)
+            .iter()
+            .any(|r| r.dev == "eth1" && r.mask == 0xffff_ff00));
     }
 
     #[test]

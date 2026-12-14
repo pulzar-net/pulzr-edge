@@ -2402,6 +2402,7 @@ dependencies = [
  "ciborium",
  "hex",
  "jsonschema",
+ "libc",
  "matter-controller",
  "matter-model",
  "pulzr-protocol",

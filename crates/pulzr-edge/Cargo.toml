@@ -19,7 +19,7 @@ modbus = ["dep:tokio-modbus", "dep:tokio-serial"]
 ble = ["dep:bluetooth-adv", "dep:bluetooth-host", "dep:ciborium", "dep:sha2", "dep:ring"]
 # Requests to devices on the LAN for their codecs (`pulzr-edge ip`):
 # ip.http, ip.tcp and ip.udp.
-ip = ["dep:reqwest"]
+ip = ["dep:reqwest", "dep:libc"]
 # The Modbus TCP device simulator (`pulzr-edge-sim`, the `sim` module).
 sim = ["modbus", "tokio-modbus/tcp-server"]
 # Zigbee coordinators as a radio module (`pulzr-edge radio serve`), on
@@ -69,6 +69,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "syn
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp", "rtu"], optional = true }
 tokio-serial = { version = "5", optional = true }
 toml = "0.8"
+libc = { version = "0.2", optional = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 zigbee-host = { version = "0.4.2", optional = true }

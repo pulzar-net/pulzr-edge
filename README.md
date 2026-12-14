@@ -236,9 +236,16 @@ scripted KKM beacon, `tests/bumble/beacon.py`) in CI.
 Requests to devices on the gateway's LAN, made for their device type's codec
 (pulzr-protocol README, "IP requests"): `ip.http`, `ip.tcp` and `ip.udp` for
 an `ext:` key, in order per device, `ip.wifi.join` and `ip.wifi.leave` for
-an accessory reached over its own Wi-Fi, and `ip.subnet.free` for a /24
-nothing on the gateway routes (from 172.31.0.0/16), which an accessory's codec
-moves the accessory's own LAN to. The codec runs in Pulzr and knows the
+an accessory reached over its own Wi-Fi, and `ip.subnet.free`, which an
+accessory's codec moves the accessory's own LAN by. It answers the
+accessory's own /24 (`same: true`) when nothing the gateway finds clashes with
+it, else a /24 from 198.18.0.0/15, then 10.0.0.0/8, seeded by `seed` (the
+accessory's key) and clear of: every route but those on the accessory's own
+device, the LAN's and a joined network's subnets, other accessories, and the
+/16 around each private address seen as an uplink's DNS server, in the
+connection table, or as a router on the way out of an uplink (a TTL probe
+toward 1.1.1.1, unprivileged, by IP_RECVERR). `clash` says what the old one
+overlapped. The codec runs in Pulzr and knows the
 device (an IP camera's settings API); this knows nothing about any device. It
 runs as its own process, `pulzr-edge ip <config.toml>`, with its own buffer
 under `state_dir/ip` and its own MQTT session (client id `<adapter>-ip`).
