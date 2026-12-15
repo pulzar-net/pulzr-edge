@@ -131,6 +131,14 @@ impl<L: Link> Smp<L> {
         }
     }
 
+    /// Restarts the device. It may reset before it answers, so no answer is
+    /// not a failure: read the image list after it to tell it came back.
+    pub async fn reset(&mut self) {
+        let _ = self
+            .request(OP_WRITE, GRP_OS, OS_RESET, vec![], Duration::from_secs(5))
+            .await;
+    }
+
     /// Steps 2 to 5 of an upload; `stage(name, data)` as each is reached.
     /// The link is not closed: the device resets, and the caller lets go.
     pub async fn upload(
@@ -218,10 +226,7 @@ impl<L: Link> Smp<L> {
         )
         .await?;
         stage("test", json!({}));
-        // The device may reset before it answers.
-        let _ = self
-            .request(OP_WRITE, GRP_OS, OS_RESET, vec![], Duration::from_secs(5))
-            .await;
+        self.reset().await;
         stage("reset", json!({}));
         d.insert(
             "slot1".into(),

@@ -6,6 +6,7 @@
 //! | Intent | Params | `ok` data |
 //! |---|---|---|
 //! | `usb.smp.images` | `usb {vid, pid, serial?, port?}`, `wait_s` (up to 120: wait for it to come back, after a reset) | `images: [{image?, slot, version, hash, active, confirmed, pending, permanent, bootable}]` |
+//! | `usb.smp.reset` | `usb` | nothing: the device restarts (read `usb.smp.images` with `wait_s` to see it back) |
 //! | `usb.smp.upload` | `usb`, `url` (https, a `[firmware]` host), `sha256` (of the file), `size` | `before`, `slot1 {hash, version}`, `size`, `bytes`, `resumed_from`, `seconds`, or `already: true` |
 //!
 //! `usb` is the platform's record of the accessory, never the codec's: the
@@ -59,6 +60,14 @@ struct Images {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Reset {
+    usb: UsbId,
+    #[allow(dead_code)]
+    label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Upload {
     usb: UsbId,
     url: String,
@@ -84,6 +93,11 @@ pub async fn run(
             let list = with_port(&p.usb, wait, |mut smp| async move { smp.images().await }).await?;
             d.insert("images".into(), Value::Array(list));
         }
+        "usb.smp.reset" => {
+            let p: Reset = serde_json::from_value(p.clone()).map_err(parse)?;
+            let mut smp = Smp::new(Serial::open(&port_of(&p.usb, Path::new("/"))?)?, CHUNK);
+            smp.reset().await;
+        }
         "usb.smp.upload" => {
             let p: Upload = serde_json::from_value(p.clone()).map_err(parse)?;
             let path = crate::smp::fetch(firmware, images, &p.url, &p.sha256, p.size).await?;
@@ -96,7 +110,7 @@ pub async fn run(
             return Err((
                 "refused",
                 "unknown",
-                "usb.smp.images or usb.smp.upload".into(),
+                "usb.smp.images, usb.smp.reset or usb.smp.upload".into(),
             ))
         }
     }
