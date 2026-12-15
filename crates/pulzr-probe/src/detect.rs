@@ -543,7 +543,9 @@ impl Context<'_> {
             return Err(format!("{id} is a Modbus adapter; it is never probed"));
         }
         if beside_hci(&port, &sysfs::bluetooth(self.root)) {
-            return Err(format!("{id} is a Bluetooth adapter's own port; it is never probed"));
+            return Err(format!(
+                "{id} is a Bluetooth adapter's own port; it is never probed"
+            ));
         }
         let dev_path = self.root.join("dev").join(&port.name);
         if sysfs::open_elsewhere(self.root, &dev_path) {

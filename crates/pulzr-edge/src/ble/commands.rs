@@ -8,12 +8,19 @@
 //! | the controller's `ble:` key | `ble.advertise` | `data`, `scan_response` (base64 AD structures), `interval_ms`, `connectable`, `legacy` | `ok {set}` |
 //! | the controller's `ble:` key | `ble.advertise.stop` | `set` | `ok` |
 //! | the controller's `ble:` key | `ble.admit` | `macs` (12 hex each, the whole list), `active` | `ok {macs}` |
+//! | the controller's `ble:` key | `ble.filter` | `sniff`, `min_rssi`, `companies` (u16 each), `names` (prefixes), `macs` (hex prefixes) | `ok` |
 //!
 //! `ble.admit` is Pulzr's list of the devices registered to this gateway's
 //! organization: admitted past the configured prefixes, sent as soon as they
 //! change, and (`active`) scanned with scan requests so their scan responses
 //! arrive. Applied at once, without a restart; held until the process ends,
 //! and Pulzr sends it again when the controller comes up.
+//!
+//! `ble.filter` puts what is sent in Pulzr's hands: from then on the
+//! configured prefixes no longer admit anything, the registered devices are
+//! always sent, and devices nobody registered only while `sniff` is on, past
+//! the rules given (see [`super::window::Filter`]). Held like `ble.admit`.
+//! Unknown fields are ignored, so a newer Pulzr can add rules.
 //!
 //! A device this gateway has not heard (in the last few thousand) answers
 //! `failed undeliverable`: another gateway may reach it. One GATT operation
@@ -98,6 +105,46 @@ pub struct Router {
 pub struct Admit {
     pub macs: Vec<[u8; 6]>,
     pub active: Option<bool>,
+    /// The latest `ble.filter`; none until Pulzr sends one.
+    pub filter: Option<super::window::Filter>,
+}
+
+#[derive(Deserialize)]
+struct FilterParams {
+    sniff: bool,
+    #[serde(default)]
+    min_rssi: Option<i8>,
+    #[serde(default)]
+    companies: Vec<u16>,
+    #[serde(default)]
+    names: Vec<String>,
+    #[serde(default)]
+    macs: Vec<String>,
+}
+
+/// At most this many entries in each of a filter's rules.
+const MAX_RULES: usize = 64;
+
+fn filter_params(p: Value) -> Result<super::window::Filter, String> {
+    let p: FilterParams = serde_json::from_value(p).map_err(|e| e.to_string())?;
+    if p.companies.len() > MAX_RULES || p.names.len() > MAX_RULES || p.macs.len() > MAX_RULES {
+        return Err(format!("at most {MAX_RULES} entries a rule"));
+    }
+    if let Some(n) = p.names.iter().find(|n| n.is_empty() || n.len() > 32) {
+        return Err(format!("name prefix {n:?}: 1 to 32 bytes"));
+    }
+    let macs = p
+        .macs
+        .iter()
+        .map(|m| super::prefix(m).ok_or_else(|| format!("{m:?} is not a hex address prefix")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(super::window::Filter {
+        sniff: p.sniff,
+        min_rssi: p.min_rssi,
+        companies: p.companies,
+        names: p.names,
+        macs,
+    })
 }
 
 #[derive(Deserialize)]
@@ -131,6 +178,7 @@ fn admit_params(p: Value) -> Result<Admit, String> {
     Ok(Admit {
         macs,
         active: p.active,
+        filter: None,
     })
 }
 
@@ -437,8 +485,9 @@ impl Router {
                     Ok(a) => {
                         let n = a.macs.len();
                         self.admit.send_if_modified(|was| {
-                            let changed = *was != a;
-                            *was = a;
+                            let changed = was.macs != a.macs || was.active != a.active;
+                            was.macs = a.macs;
+                            was.active = a.active;
                             changed
                         });
                         let mut d = Map::new();
@@ -447,9 +496,20 @@ impl Router {
                     }
                     Err(e) => refuse("invalid", &e),
                 },
+                "ble.filter" => match filter_params(params) {
+                    Ok(f) => {
+                        self.admit.send_if_modified(|was| {
+                            let changed = was.filter.as_ref() != Some(&f);
+                            was.filter = Some(f);
+                            changed
+                        });
+                        out.cmd_res(&key, &id, "ok", None, None, None);
+                    }
+                    Err(e) => refuse("invalid", &e),
+                },
                 _ => refuse(
                     "unknown",
-                    "the controller takes ble.advertise, ble.advertise.stop and ble.admit",
+                    "the controller takes ble.advertise, ble.advertise.stop, ble.admit and ble.filter",
                 ),
             }
             return;
@@ -686,6 +746,26 @@ mod tests {
         assert_eq!(a.active, Some(true));
         assert!(admit_params(json!({"macs": ["e1d57deb7a"]})).is_err());
         assert!(admit_params(json!({"macs": [], "oui": []})).is_err());
+    }
+
+    #[test]
+    fn filters_parse() {
+        let f = filter_params(json!({"sniff": true, "min_rssi": -80, "companies": [76],
+                                     "names": ["S7"], "macs": ["BC:57:29"], "later": 1}))
+        .unwrap();
+        assert!(f.sniff);
+        assert_eq!(
+            (f.min_rssi, f.companies, f.macs),
+            (Some(-80), vec![76], vec![vec![0xbc, 0x57, 0x29]])
+        );
+        assert_eq!(
+            filter_params(json!({"sniff": false})).unwrap(),
+            super::super::window::Filter::default()
+        );
+        assert!(filter_params(json!({"sniff": true, "macs": ["bc5"]})).is_err());
+        assert!(filter_params(json!({"sniff": true, "names": [""]})).is_err());
+        assert!(filter_params(json!({"sniff": true, "companies": [70000]})).is_err());
+        assert!(filter_params(json!({})).is_err(), "sniff is required");
     }
 
     #[test]

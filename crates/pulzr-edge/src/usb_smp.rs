@@ -140,7 +140,11 @@ fn pick<'a>(usb: &UsbId, ports: &'a [pulzr_probe::sysfs::SerialPort]) -> Option<
             p.usb.vid.eq_ignore_ascii_case(&usb.vid)
                 && p.usb.pid.eq_ignore_ascii_case(&usb.pid)
                 && match (&usb.serial, &usb.port) {
-                    (Some(s), _) => p.usb.serial.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(s)),
+                    (Some(s), _) => p
+                        .usb
+                        .serial
+                        .as_deref()
+                        .is_some_and(|x| x.eq_ignore_ascii_case(s)),
                     (None, Some(port)) => p.usb.port == *port,
                     (None, None) => true,
                 }
@@ -295,10 +299,7 @@ mod tests {
                 .split(|b| *b == b'\n')
                 .filter(|l| !l.is_empty())
                 .collect();
-            assert!(
-                lines.iter().all(|l| l.len() < 127),
-                "a line over 127 bytes"
-            );
+            assert!(lines.iter().all(|l| l.len() < 127), "a line over 127 bytes");
             assert_eq!(&lines[0][..2], &[0x06, 0x09]);
             assert!(lines[1..].iter().all(|l| l[..2] == [0x04, 0x14]));
             // A log line before it, and the answer in odd pieces.

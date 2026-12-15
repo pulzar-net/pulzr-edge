@@ -120,7 +120,7 @@ impl BleCfg {
 }
 
 /// `BC:57:29` or `bc5729` as bytes, most significant first.
-fn prefix(p: &str) -> Option<Vec<u8>> {
+pub(crate) fn prefix(p: &str) -> Option<Vec<u8>> {
     let hex: String = p.chars().filter(|c| *c != ':' && *c != '-').collect();
     if hex.is_empty() || hex.len() > 12 || !hex.len().is_multiple_of(2) {
         return None;
@@ -305,7 +305,11 @@ async fn session(
         cfg.prefixes()
     };
     let mut window = Window::new(prefixes.clone(), cfg.min_rssi);
-    window.register(&admit.borrow_and_update().macs, &prefixes);
+    {
+        let a = admit.borrow_and_update();
+        window.register(&a.macs, &prefixes);
+        window.filter(a.filter.clone());
+    }
     let mut tick = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Registered devices' changes, sent as soon as they settle.
@@ -323,8 +327,10 @@ async fn session(
             Ok(()) = admit.changed() => {
                 let a = admit.borrow_and_update().clone();
                 window.register(&a.macs, &prefixes);
+                window.filter(a.filter.clone());
                 let now_active = a.active.unwrap_or(cfg.active);
-                tracing::info!(registered = a.macs.len(), active = now_active, "Pulzr's registered devices");
+                tracing::info!(registered = a.macs.len(), active = now_active,
+                               sniff = a.filter.as_ref().map(|f| f.sniff), "Pulzr's registered devices and filter");
                 if now_active != active {
                     active = now_active;
                     let _ = host.stop_scan().await;
