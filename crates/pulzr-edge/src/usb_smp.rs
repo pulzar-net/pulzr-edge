@@ -130,7 +130,9 @@ fn port_of(usb: &UsbId, root: &Path) -> Result<PathBuf, Fail> {
         .ok_or_else(|| undeliverable(format!("USB {}:{} is not plugged in", usb.vid, usb.pid)))
 }
 
-/// By its serial when it has one, else by where it is plugged in.
+/// By its serial when it has one, else by where it is plugged in. The serial
+/// ignores case: PulzrOS reports it lowercased (`usb-modems`), sysfs has it as
+/// the device says it.
 fn pick<'a>(usb: &UsbId, ports: &'a [pulzr_probe::sysfs::SerialPort]) -> Option<&'a str> {
     ports
         .iter()
@@ -138,7 +140,7 @@ fn pick<'a>(usb: &UsbId, ports: &'a [pulzr_probe::sysfs::SerialPort]) -> Option<
             p.usb.vid.eq_ignore_ascii_case(&usb.vid)
                 && p.usb.pid.eq_ignore_ascii_case(&usb.pid)
                 && match (&usb.serial, &usb.port) {
-                    (Some(s), _) => p.usb.serial.as_deref() == Some(s.as_str()),
+                    (Some(s), _) => p.usb.serial.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(s)),
                     (None, Some(port)) => p.usb.port == *port,
                     (None, None) => true,
                 }
@@ -340,6 +342,10 @@ mod tests {
         };
         assert_eq!(
             pick(&id(Some("F1A03527780757A6"), Some("1-1.2")), &ports),
+            Some("ttyACM1")
+        );
+        assert_eq!(
+            pick(&id(Some("f1a03527780757a6"), None), &ports),
             Some("ttyACM1")
         );
         assert_eq!(pick(&id(None, Some("1-1.3")), &ports), Some("ttyACM1"));
