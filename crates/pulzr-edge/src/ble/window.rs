@@ -43,6 +43,8 @@ pub struct Heard {
     /// What kind of advertisement: `adv_ind`, `adv_scan_ind`, `adv_nonconn_ind`,
     /// `adv_direct_ind`, or `ext_*` for extended advertising.
     pub kind: &'static str,
+    /// The latest advertisement came on the LE Coded PHY (long range).
+    pub coded: bool,
     /// When it was last heard, seconds since the epoch.
     pub ts: f64,
 }
@@ -225,6 +227,7 @@ impl Window {
             rssi: r.rssi,
             tx_power: None,
             kind,
+            coded: false,
             ts,
         });
         h.address = r.address;
@@ -236,6 +239,7 @@ impl Window {
         h.rssi = h.rssi.max(r.rssi);
         h.tx_power = r.tx_power.or(h.tx_power);
         h.kind = kind;
+        h.coded = r.primary_phy == bluetooth_host::Phy::LeCoded;
         h.ts = ts;
         if reg && !self.due.contains_key(&device) {
             let bytes = h.bytes();

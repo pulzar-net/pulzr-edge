@@ -75,6 +75,10 @@ pub struct BleCfg {
     /// Run on a static random address even when the controller has a public one.
     #[serde(default)]
     pub random_address: bool,
+    /// Scan the LE Coded PHY (long range) as well as 1M, where the controller
+    /// has it. Off, only 1M: the controller shares its radio between the two.
+    #[serde(default)]
+    pub long_range: bool,
 }
 
 fn default_transport() -> String {
@@ -151,6 +155,10 @@ pub fn up_body(h: &Heard, via: &str, parsed: bool) -> Value {
     ble.insert("adv".into(), json!(h.kind));
     if let Some(p) = h.tx_power {
         ble.insert("tx_power".into(), json!(p));
+    }
+    // Only when coded, so a 1M up is the bytes it always was.
+    if h.coded {
+        ble.insert("phy".into(), json!("coded"));
     }
     if parsed {
         let adv = bluetooth_adv::Advertisement::parse(&data);
@@ -291,9 +299,19 @@ async fn session(
     let mut events = host.events();
     let mut admit = router.admitted();
     let mut active = admit.borrow().active.unwrap_or(cfg.active);
+    let caps = host.capabilities();
+    let coded = cfg.long_range && caps.extended_scanning() && caps.coded_phy();
+    if cfg.long_range && !coded {
+        tracing::warn!("ble.long_range: this controller has no LE Coded PHY scanning; 1M only");
+    }
+    // Long range: half of each 100 ms on each PHY. Zephyr's controller (the
+    // BU840XE's) alternates two windows that add up to the interval; two full
+    // windows overlap and fight for the radio.
     let scan = |active| ScanConfig {
         active,
         dedup: bluetooth_host::Dedup::Off,
+        coded,
+        window_ms: if coded { 50 } else { 100 },
         ..ScanConfig::default()
     };
     if let Err(e) = host.start_scan(scan(active)).await {
@@ -387,6 +405,7 @@ mod tests {
             parsed: false,
             commands: true,
             random_address: false,
+            long_range: false,
         };
         assert!(
             base.validate().is_err(),

@@ -70,6 +70,7 @@
             "adv": { "type": "string", "maxLength": 32 },
             "adv_type": { "type": "integer", "minimum": 0, "maximum": 255 },
             "parsed": { "type": "object" },
+            "phy": { "enum": ["1m", "coded"], "description": "The primary PHY it was heard on; omitted means 1M" },
             "tx_power": { "type": "integer" }
           },
           "additionalProperties": false

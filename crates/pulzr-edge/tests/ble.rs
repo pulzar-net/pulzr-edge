@@ -97,6 +97,7 @@ fn up_matches_the_protocol() {
             "no class: fPort 0, as before"
         );
         assert_eq!(body["link"]["ble"]["tx_power"], -4);
+        assert!(body["link"]["ble"].get("phy").is_none(), "1M: as before");
         if parsed {
             assert_eq!(body["link"]["ble"]["parsed"]["beacons"][0]["format"], "kkm");
         } else {
@@ -126,6 +127,39 @@ fn up_matches_the_protocol() {
             1_791_784_512.0,
         );
     }
+    // Heard on the Coded PHY (long range): an extended advertisement, flagged.
+    w.drain();
+    w.add(
+        &bluetooth_host::Report {
+            address: "BC:57:29:00:00:01".parse().unwrap(),
+            identity: None,
+            rssi: -97,
+            tx_power: None,
+            primary_phy: bluetooth_host::Phy::LeCoded,
+            secondary_phy: Some(bluetooth_host::Phy::LeCoded),
+            sid: Some(1),
+            periodic_interval: None,
+            connectable: false,
+            scannable: false,
+            directed: false,
+            legacy: false,
+            direct_address: None,
+            data: data.clone(),
+            scan_response: None,
+            truncated: false,
+            time: SystemTime::now(),
+        },
+        1_791_784_522.0,
+    );
+    let h = w.drain().pop().unwrap_or_else(|| panic!("heard"));
+    out.up_body(
+        &ble::key_for(&h.device()),
+        ble::up_body(&h, &out.via(), false),
+    );
+    let (_, body) = drain(&out).pop().unwrap();
+    schema_check("up", &body);
+    assert_eq!(body["link"]["ble"]["phy"], "coded");
+    assert_eq!(body["link"]["ble"]["adv"], "ext_nonconn");
 }
 
 #[test]
@@ -259,6 +293,7 @@ async fn bumble_publishes_beacons_and_answers_gatt() {
         commands: true,
         // Bumble's simulated link carries LE data for random addresses only.
         random_address: true,
+        long_range: false,
     };
     let router = Arc::new(Router::new(true));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -416,6 +451,9 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         parsed: false,
         commands: true,
         random_address: true,
+        // Scanning 1M and Coded (Bumble reports both PHYs): the round still
+        // finds and holds the device.
+        long_range: true,
     };
     let router = Arc::new(Router::new(true));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -642,6 +680,7 @@ async fn bumble_smp_upload_resumes_after_a_drop() {
         parsed: false,
         commands: true,
         random_address: true,
+        long_range: false,
     };
     let router =
         Arc::new(Router::new(true).with_firmware(Default::default(), dir.path().join("images")));
