@@ -75,10 +75,11 @@ pub struct BleCfg {
     /// Run on a static random address even when the controller has a public one.
     #[serde(default)]
     pub random_address: bool,
-    /// Scan the LE Coded PHY (long range) as well as 1M, where the controller
-    /// has it. Off, only 1M: the controller shares its radio between the two.
+    /// Scan the LE Coded PHY (long range) as well as 1M. Unset: on when the
+    /// controller has it, as before this key. `false`: 1M only, all the time
+    /// (the controller shares its radio between the two).
     #[serde(default)]
-    pub long_range: bool,
+    pub long_range: Option<bool>,
 }
 
 fn default_transport() -> String {
@@ -300,8 +301,8 @@ async fn session(
     let mut admit = router.admitted();
     let mut active = admit.borrow().active.unwrap_or(cfg.active);
     let caps = host.capabilities();
-    let coded = cfg.long_range && caps.extended_scanning() && caps.coded_phy();
-    if cfg.long_range && !coded {
+    let coded = cfg.long_range != Some(false) && caps.extended_scanning() && caps.coded_phy();
+    if cfg.long_range == Some(true) && !coded {
         tracing::warn!("ble.long_range: this controller has no LE Coded PHY scanning; 1M only");
     }
     // Long range: half of each 100 ms on each PHY. Zephyr's controller (the
@@ -405,7 +406,7 @@ mod tests {
             parsed: false,
             commands: true,
             random_address: false,
-            long_range: false,
+            long_range: None,
         };
         assert!(
             base.validate().is_err(),

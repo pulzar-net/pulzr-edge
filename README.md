@@ -321,10 +321,11 @@ buffer under `state_dir/ble` and its own MQTT session (client id
   when the latest advertisement came on the LE Coded PHY; and with `parsed = true`
   every AD field and decoded beacon). The platform's BLE stage decodes `raw`
   as it does for every adapter.
-- `long_range = true` scans the LE Coded PHY (long range, S=8) as well as 1M,
-  with extended scanning, on a controller that has both: half of every 100 ms
-  on each. Off by default, which scans 1M only. A controller without Coded
-  scanning logs a warning and scans 1M.
+- `long_range` scans the LE Coded PHY (long range, S=8) as well as 1M, with
+  extended scanning, half of every 100 ms on each. Unset, it is on whenever
+  the controller has Coded scanning (a BU840XE does) and 1M only otherwise.
+  `long_range = false` opts out: 1M only, all the time. `long_range = true`
+  on a controller without Coded scanning logs a warning and scans 1M.
 - The controller is the device `ble:<its EUI-64>`: `state` online while the
   stack runs, and the intents `ble.advertise` (`data`, `scan_response`,
   `interval_ms`, `connectable`, `legacy`; answers `ok {set}`) and

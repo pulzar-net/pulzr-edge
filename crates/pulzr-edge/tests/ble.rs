@@ -293,7 +293,7 @@ async fn bumble_publishes_beacons_and_answers_gatt() {
         commands: true,
         // Bumble's simulated link carries LE data for random addresses only.
         random_address: true,
-        long_range: false,
+        long_range: Some(false),
     };
     let router = Arc::new(Router::new(true));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -451,9 +451,9 @@ async fn bumble_runs_a_codec_round_on_one_connection() {
         parsed: false,
         commands: true,
         random_address: true,
-        // Scanning 1M and Coded (Bumble reports both PHYs): the round still
-        // finds and holds the device.
-        long_range: true,
+        // Unset, the default: 1M and Coded, which Bumble's controller has.
+        // The round still finds and holds the device.
+        long_range: None,
     };
     let router = Arc::new(Router::new(true));
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
@@ -680,7 +680,7 @@ async fn bumble_smp_upload_resumes_after_a_drop() {
         parsed: false,
         commands: true,
         random_address: true,
-        long_range: false,
+        long_range: Some(false),
     };
     let router =
         Arc::new(Router::new(true).with_firmware(Default::default(), dir.path().join("images")));
