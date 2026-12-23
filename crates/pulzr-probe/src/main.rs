@@ -12,6 +12,10 @@
 //!                                         (default /dev/gpiochip0); repeatable
 //!   --claimed <protocol>                  its stack owns these radios: name
 //!                                         them, never ask; repeatable
+//!   --skip-port <usb port>                one of the gateway's own parts is
+//!                                         on it (its modem, a power board's
+//!                                         bridge): never listed, never asked;
+//!                                         repeatable
 //!
 //! Writes the report (`{"detected": [...]}`) and prints it. Hotplug runs
 //! `scan` on every tty and bluetooth event and once at boot; it is the only
@@ -36,6 +40,7 @@ struct Args {
     paths: Paths,
     spi: Vec<SpiTarget>,
     claimed: Vec<Protocol>,
+    skip_ports: Vec<String>,
 }
 
 fn args() -> Result<Args, String> {
@@ -47,6 +52,7 @@ fn args() -> Result<Args, String> {
         paths: Paths::default(),
         spi: Vec::new(),
         claimed: Vec::new(),
+        skip_ports: Vec::new(),
     };
     let mut command = None;
     let mut spi = Vec::new();
@@ -67,6 +73,7 @@ fn args() -> Result<Args, String> {
                         .map_err(|_| format!("--claimed {p}: not a protocol"))?,
                 );
             }
+            "--skip-port" => a.skip_ports.push(value("--skip-port")?),
             "--version" | "-V" => {
                 println!("pulzr-probe {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -176,6 +183,7 @@ fn run() -> Result<(), String> {
                 lan: &lan,
                 spi: &[],
                 claimed: &a.claimed,
+                skip_ports: &a.skip_ports,
                 now,
             };
             match ctx.identify(id)? {
@@ -212,6 +220,7 @@ fn run() -> Result<(), String> {
         lan: &lan,
         spi: &a.spi,
         claimed: &a.claimed,
+        skip_ports: &a.skip_ports,
         now,
     };
     let report = ctx.scan();

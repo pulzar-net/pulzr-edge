@@ -153,6 +153,12 @@ pub struct Context<'a> {
     /// concentrator itself). Such a radio is named and never asked: a probe
     /// in the middle of its stack's own exchange would break it.
     pub claimed: &'a [Protocol],
+    /// USB ports one of the gateway's own parts is on: its cellular modem,
+    /// its power board's serial bridge. Never listed and never asked. A
+    /// modem's AT and diagnostic ports are cellular's, and four of them read
+    /// as four unidentified serial adapters on one port (Big RAK, 22 Dec
+    /// 2026); the power board's bridge is its daemon's alone.
+    pub skip_ports: &'a [String],
     pub now: u64,
 }
 
@@ -214,6 +220,10 @@ fn readiness(_protocol: Option<Protocol>) -> State {
 }
 
 impl Context<'_> {
+    fn listed(&self, usb: &Usb) -> bool {
+        !self.skip_ports.iter().any(|p| *p == usb.port)
+    }
+
     fn since(&self, id: &str, path: Option<&str>) -> (u64, Option<&Detected>) {
         match self
             .previous
@@ -537,7 +547,7 @@ impl Context<'_> {
     pub fn identify(&self, id: &str) -> Result<Option<Identified>, String> {
         let port = sysfs::serial_ports(self.root)
             .into_iter()
-            .find(|p| usb_id(&p.usb) == id)
+            .find(|p| self.listed(&p.usb) && usb_id(&p.usb) == id)
             .ok_or_else(|| format!("no serial adapter {id} is plugged in"))?;
         if self.decisions.assigned.contains_key(id) {
             return Err(format!("{id} is a Modbus adapter; it is never probed"));

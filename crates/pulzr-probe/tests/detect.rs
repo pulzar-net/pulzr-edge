@@ -231,6 +231,7 @@ impl<'a> Run<'a> {
             lan: &[],
             spi: &[],
             claimed: &[],
+            skip_ports: &[],
             now,
         }
     }
@@ -463,6 +464,7 @@ fn without_a_stack_a_known_dongle_is_reported_as_it_ships() {
         lan: &[],
         spi: &[],
         claimed: &[],
+        skip_ports: &[],
         now: 5,
     };
     let d = ctx.scan().detected.remove(0);
@@ -657,6 +659,7 @@ fn lan_coordinators_from_mdns() {
         lan: &hosts,
         spi: &[],
         claimed: &[],
+        skip_ports: &[],
         now: 1,
     };
     let r = ctx.scan();
@@ -769,6 +772,42 @@ fn a_concentrator_lorawan_owns_is_never_asked() {
     assert_eq!(d.protocol, Some(Protocol::Lorawan));
     assert_eq!(d.state, State::InUse);
     assert!(bench.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_part_of_the_gateway_is_never_listed() {
+    // Big RAK: an EG95 on 1-1.1 (four AT and diagnostic ports, no serial
+    // number), the power board's CH340 on 1-1.4, and a dongle somebody
+    // plugged in on 1-1.3.
+    let f = Fixture::new();
+    let eg95 = Usb::new("1-1.1", "2c7c", "0195").product("Android");
+    for i in 0..4 {
+        f.tty(&eg95, i, &format!("ttyUSB{i}"));
+    }
+    f.tty(
+        &Usb::new("1-1.4", "1a86", "7523").product("USB Serial"),
+        0,
+        "ttyUSB4",
+    );
+    f.tty(&zbt1("1-1.3"), 0, "ttyUSB5");
+    let bench = Bench::default();
+    let run = Run::new(&bench);
+    let skip = ["1-1.1".to_owned(), "1-1.4".to_owned()];
+    let ctx = Context {
+        skip_ports: &skip,
+        ..run.ctx(&f, 1)
+    };
+    let r = ctx.scan();
+    assert_eq!(
+        r.detected
+            .iter()
+            .map(|d| d.port.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("1-1.3")]
+    );
+    assert!(ctx.identify("usb-1a86_7523-1-1.4").is_err());
+    assert!(bench.asked_about("ttyUSB0").is_empty());
+    assert!(bench.asked_about("ttyUSB4").is_empty());
 }
 
 #[test]

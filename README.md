@@ -433,6 +433,7 @@ pulzr-probe sx130x --spi <slot>   # read one SPI concentrator slot, for a LoRaWA
   --spi <spidev>[:<reset>[:<power>[:<companion reset>...]]]   a concentrator slot on SPI (boot scan only)
   --gpiochip <path>                                           the lines' chip (/dev/gpiochip0)
   --claimed <protocol>                                        its stack owns these radios: name, never ask
+  --skip-port <usb port>                                      one of the gateway's own parts is on it: never list, never ask
 ```
 
 1. **Identity from sysfs**, never from the port's name: USB vendor and product
@@ -486,6 +487,11 @@ concentratord claims the same ones. A scan without `--spi` keeps what the last
 one found: only a boot scan pulses a reset. Once the gateway's LoRaWAN stack is
 installed it passes `--claimed lorawan`, and a concentrator is named and never
 asked.
+
+A USB port given as `--skip-port` is left out altogether: PulzrOS passes the
+ports of the gateway's own parts, its cellular modem and a power board's serial
+bridge. A modem's AT and diagnostic ports are cellular's, not radios; listed,
+an EG95 was four unidentified serial adapters on one port.
 
 Coordinators on the LAN (SLZB-06, UZG-01) come from mDNS: PulzrOS saves
 `ubus call umdns browse` to `/var/run/pulzr-probe/mdns.json`, and a service type
