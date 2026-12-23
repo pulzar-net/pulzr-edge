@@ -14,6 +14,14 @@
 //! else where it is plugged in), so nothing names a tty. An upload ends with
 //! the device reset into a test boot; it confirms the image itself.
 //!
+//! A Bluetooth dongle's controller does not survive its flash being written
+//! while it scans (the BU840XE asserts, and its watchdog resets it on the old
+//! image), so an upload holds the gateway's Bluetooth: `pulzr-ble hold`
+//! before the first byte, `pulzr-ble resume` once the device is back on the
+//! new image and has confirmed it (or [`MAX_WAIT_S`] has passed), whether the
+//! upload worked or not. No hook (not PulzrOS, or no Bluetooth add-on): the
+//! upload runs as it is.
+//!
 //! Console framing (Zephyr `mcumgr_serial_tx_pkt`): the packet's length + 2
 //! (big-endian), the packet, its CRC-16/XMODEM (big-endian), in base64, cut
 //! into lines of at most 127 bytes, each its own base64: the first starts
@@ -39,6 +47,8 @@ const CHUNK: usize = 256;
 /// in whole groups of four.
 const LINE: usize = 124;
 const MAX_WAIT_S: u64 = 120;
+/// PulzrOS's Bluetooth service, held around an upload.
+const BLE_HOOK: &str = "/usr/sbin/pulzr-ble";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,8 +113,18 @@ pub async fn run(
             let path = crate::smp::fetch(firmware, images, &p.url, &p.sha256, p.size).await?;
             let image = std::fs::read(&path).map_err(|e| error(e.to_string()))?;
             let hash = crate::smp::image_hash(&image).map_err(invalid)?;
-            let mut smp = Smp::new(Serial::open(&port_of(&p.usb, Path::new("/"))?)?, CHUNK);
-            d = smp.upload(&image, &hash, |_, _| {}).await?;
+            ble("hold").await;
+            let r = async {
+                let mut smp = Smp::new(Serial::open(&port_of(&p.usb, Path::new("/"))?)?, CHUNK);
+                let d = smp.upload(&image, &hash, |_, _| {}).await?;
+                if d.contains_key("slot1") {
+                    back_on(&p.usb, &hex::encode(&hash)).await;
+                }
+                Ok::<_, Fail>(d)
+            }
+            .await;
+            ble("resume").await;
+            d = r?;
         }
         _ => {
             return Err((
@@ -115,6 +135,46 @@ pub async fn run(
         }
     }
     Ok(Some(d))
+}
+
+/// `pulzr-ble hold` or `resume`, when PulzrOS's Bluetooth is installed.
+async fn ble(arg: &str) {
+    if !Path::new(BLE_HOOK).exists() {
+        return;
+    }
+    let r = tokio::process::Command::new(BLE_HOOK)
+        .arg(arg)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .await;
+    if !r.as_ref().is_ok_and(|s| s.success()) {
+        tracing::warn!(?r, "pulzr-ble {arg} failed");
+    }
+}
+
+/// Waits, up to [`MAX_WAIT_S`], for the device to come back from its reset
+/// running the image with `hash`, confirmed: its first answer is what
+/// confirms it, so the Bluetooth held for the upload resumes only after.
+async fn back_on(usb: &UsbId, hash: &str) {
+    let until = tokio::time::Instant::now() + Duration::from_secs(MAX_WAIT_S);
+    while tokio::time::Instant::now() < until {
+        if let Ok(mut smp) = port_of(usb, Path::new("/"))
+            .and_then(|p| Serial::open(&p))
+            .map(|l| Smp::new(l, CHUNK))
+        {
+            if smp.images().await.is_ok_and(|i| confirmed(&i, hash)) {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Slot 0 runs the image with `hash`, confirmed.
+fn confirmed(images: &[Value], hash: &str) -> bool {
+    crate::smp::slot(images, 0).is_some_and(|s| s["hash"] == hash && s["confirmed"] == true)
 }
 
 /// `f` on the device's port; within `wait`, again until it answers (a device
@@ -297,6 +357,17 @@ impl Link for Serial {
 mod tests {
     use super::*;
     use pulzr_probe::sysfs::{SerialPort, Usb};
+
+    #[test]
+    fn back_on_means_slot_0_runs_it_confirmed() {
+        let img = |slot: u64, hash: &str, confirmed: bool| serde_json::json!({"slot": slot, "hash": hash, "confirmed": confirmed});
+        assert!(confirmed(&[img(0, "aa", true), img(1, "bb", false)], "aa"));
+        // The new image running its test boot: not yet.
+        assert!(!confirmed(&[img(0, "aa", false), img(1, "bb", true)], "aa"));
+        // The old image still running, the new one pending in slot 1.
+        assert!(!confirmed(&[img(0, "bb", true), img(1, "aa", false)], "aa"));
+        assert!(!confirmed(&[], "aa"));
+    }
 
     #[test]
     fn crc_is_xmodem() {

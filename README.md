@@ -368,7 +368,11 @@ accessory such as a Bluetooth dongle with an update port beside its HCI:
 while the port comes back), `usb.smp.reset` (`{usb}`, a restart, for an
 accessory that is up but stuck) and `usb.smp.upload` (`{usb, url, sha256,
 size}`: the image fetched under `[firmware]` as `ble.smp.upload` fetches one,
-then uploaded, marked for a test boot and reset). `usb` is the accessory's USB id
+then uploaded, marked for a test boot and reset). An upload holds the
+gateway's Bluetooth (`/usr/sbin/pulzr-ble hold`, PulzrOS's, when there is one)
+and resumes it (`pulzr-ble resume`) once the accessory is back on the new
+image and has confirmed it, or after 120 s: a dongle's controller does not
+survive its flash being written while it scans. `usb` is the accessory's USB id
 (`vid`, `pid`, and `serial` or `port`), matched against the serial ports
 pulzr-probe sees. The framing is Zephyr's SMP console: base64 lines of at
 most 127 bytes, CRC-16/XMODEM, 256-byte chunks.

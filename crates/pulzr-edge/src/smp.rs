@@ -244,7 +244,7 @@ impl<L: Link> Smp<L> {
 }
 
 /// Image 0's entry for a slot in an image list.
-fn slot(images: &[Value], n: u64) -> Option<Value> {
+pub(crate) fn slot(images: &[Value], n: u64) -> Option<Value> {
     images
         .iter()
         .find(|i| i["slot"] == n && i.get("image").is_none_or(|x| *x == 0))
