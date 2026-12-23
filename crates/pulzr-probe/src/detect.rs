@@ -490,7 +490,7 @@ impl Context<'_> {
         let hcis = sysfs::bluetooth(self.root);
         let mut detected: Vec<Detected> = sysfs::serial_ports(self.root)
             .iter()
-            .filter(|p| !beside_hci(p, &hcis))
+            .filter(|p| self.listed(&p.usb) && !beside_hci(p, &hcis))
             .map(|p| self.serial(p))
             .map(|mut d| {
                 // A radio module was started on it (its file in pulzr-edge's
@@ -507,7 +507,11 @@ impl Context<'_> {
                 d
             })
             .collect();
-        detected.extend(hcis.iter().map(|h| self.hci(h)));
+        detected.extend(
+            hcis.iter()
+                .filter(|h| self.listed(&h.usb))
+                .map(|h| self.hci(h)),
+        );
         let lorawan_claimed = self.claimed.contains(&Protocol::Lorawan);
         if self.spi.is_empty() || lorawan_claimed {
             // Not read this scan: what the last one found stands, its stack's
