@@ -221,7 +221,7 @@ fn readiness(_protocol: Option<Protocol>) -> State {
 
 impl Context<'_> {
     fn listed(&self, usb: &Usb) -> bool {
-        !self.skip_ports.iter().any(|p| *p == usb.port)
+        !self.skip_ports.contains(&usb.port)
     }
 
     fn since(&self, id: &str, path: Option<&str>) -> (u64, Option<&Detected>) {
