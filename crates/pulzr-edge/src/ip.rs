@@ -1,5 +1,5 @@
 //! IP requests for devices on the gateway's LAN (pulzr-protocol README, "IP
-//! requests"): `ip.http`, `ip.tcp` and `ip.udp` for an `ext:` key, made
+//! requests"): `ip.http`, `ip.grpc`, `ip.tcp` and `ip.udp` for an `ext:` key, made
 //! against the address the platform names and run in order per device.
 //!
 //! Nothing here knows a device. A device type's codec, in the platform, turns
@@ -15,6 +15,9 @@
 //!   on a network joined for a round (`ip.wifi.join`), while joined;
 //! - no redirects followed and no proxy, so an answer cannot send a request
 //!   somewhere else;
+//! - `ip.grpc` is one unary call over h2c (HTTP/2 without TLS) to the same
+//!   addresses, as an accessory with a local gRPC API is asked; nothing here
+//!   knows its messages, which the codec encodes and decodes;
 //! - at most 30 s and 48 KiB a request, so an answer fits a 64 KiB message;
 //! - nothing of a request or its answer in the log: a device's login rides in
 //!   them.
@@ -58,9 +61,11 @@ pub struct IpCfg {
     /// Single addresses beyond the LAN that are an accessory's own: the
     /// router of a USB Ethernet uplink (a cellular stick in its router mode,
     /// whose web API is how its codec sets it up), with the interface it is
-    /// on. A stick's LAN out of the box is often the site's own
-    /// (192.168.1.1), so a request to it goes out that interface only and
-    /// never to whatever else the routes give that address.
+    /// on; or a device a person attached beyond a wired uplink, by the
+    /// address its type names, out of that uplink. A stick's LAN out of the
+    /// box is often the site's own (192.168.1.1), so a request to it goes out
+    /// that interface only and never to whatever else the routes give that
+    /// address.
     #[serde(default)]
     pub accessory: Vec<Accessory>,
     /// The program that joins a Wi-Fi network for a round and leaves it
@@ -298,6 +303,20 @@ struct Udp {
     label: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Grpc {
+    address: String,
+    port: u16,
+    path: String,
+    message_b64: String,
+    timeout_ms: Option<u64>,
+    max_bytes: Option<usize>,
+    via: Option<String>,
+    #[allow(dead_code)]
+    label: Option<String>,
+}
+
 fn params<T: serde::de::DeserializeOwned>(p: &Value) -> Result<T, Refusal> {
     serde_json::from_value(p.clone()).map_err(|e| invalid(e.to_string()))
 }
@@ -447,6 +466,165 @@ async fn udp(f: &Fence, p: Udp) -> Answer {
         .map_err(|e| unreachable(format!("{addr}: {e}")))?;
     let mut d = Map::new();
     d.insert("b64".into(), Value::String(enc(&buf[..n])));
+    Ok(Some(d))
+}
+
+/// `/package.Service/Method`.
+fn grpc_path(p: &str) -> bool {
+    p.len() <= 256
+        && p.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._".contains(&b))
+        && p.strip_prefix('/')
+            .and_then(|r| r.split_once('/'))
+            .is_some_and(|(service, method)| {
+                !service.is_empty() && !method.is_empty() && !method.contains('/')
+            })
+}
+
+/// grpc-message is percent-encoded (gRPC over HTTP/2).
+fn unpercent(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            if let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The messages in a response body: each 5-byte frame (flag, length) taken
+/// off. A compressed one is refused: none was offered (no grpc-accept-encoding).
+fn grpc_messages(mut b: &[u8]) -> Result<Vec<Value>, Refusal> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let cut = || ("failed", "error", "a cut-off gRPC frame".to_string());
+        let head = b.get(..5).ok_or_else(cut)?;
+        if head[0] != 0 {
+            return Err(("failed", "error", "a compressed gRPC message".into()));
+        }
+        let n = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+        let m = b.get(5..5 + n).ok_or_else(cut)?;
+        out.push(Value::String(enc(m)));
+        b = &b[5 + n..];
+    }
+    Ok(out)
+}
+
+/// The status a response with no grpc-status stands for (gRPC's HTTP to gRPC
+/// status mapping): a 200 without one is UNKNOWN.
+fn grpc_status_of_http(status: u16) -> u64 {
+    match status {
+        400 => 13,
+        401 => 16,
+        403 => 7,
+        404 => 12,
+        429 | 502 | 503 | 504 => 14,
+        _ => 2,
+    }
+}
+
+async fn grpc(f: &Fence, p: Grpc) -> Answer {
+    let ip = allowed(f, &p.address)?;
+    let iface = via(f, p.via.as_deref(), ip)?;
+    if !grpc_path(&p.path) {
+        return Err(invalid("path is /package.Service/Method"));
+    }
+    let msg = b64(&p.message_b64)?;
+    if msg.len() > 65_536 {
+        return Err(invalid("a message is at most 64 KiB"));
+    }
+    let max = p.max_bytes.unwrap_or(MAX_BYTES).min(MAX_BYTES);
+    let addr = SocketAddr::from((ip, p.port));
+    let deadline = tokio::time::Instant::now() + timeout(p.timeout_ms, 10_000);
+    let late = || unreachable(format!("{addr} did not answer"));
+    let gone = |e: &dyn std::fmt::Display| unreachable(format!("{addr}: {e}"));
+    let s = tokio::time::timeout_at(deadline, connect(addr, iface))
+        .await
+        .map_err(|_| late())?
+        .map_err(|e| gone(&e))?;
+    let (mut send, conn) = tokio::time::timeout_at(
+        deadline,
+        hyper::client::conn::http2::handshake(
+            hyper_util::rt::TokioExecutor::new(),
+            hyper_util::rt::TokioIo::new(s),
+        ),
+    )
+    .await
+    .map_err(|_| late())?
+    .map_err(|e| gone(&e))?;
+    let conn = tokio::spawn(conn);
+    let mut body = Vec::with_capacity(5 + msg.len());
+    body.push(0);
+    body.extend((msg.len() as u32).to_be_bytes());
+    body.extend(msg);
+    let call = async {
+        use http_body_util::BodyExt;
+        let req = hyper::Request::post(format!("http://{addr}{}", p.path))
+            .header("content-type", "application/grpc")
+            .header("te", "trailers")
+            .body(http_body_util::Full::new(bytes::Bytes::from(body)))
+            .map_err(|e| ("failed", "error", e.to_string()))?;
+        let (parts, mut resp) = send
+            .send_request(req)
+            .await
+            .map_err(|e| gone(&e))?
+            .into_parts();
+        let mut read = Vec::new();
+        let mut trailers = None;
+        while let Some(frame) = resp.frame().await {
+            match frame.map_err(|e| gone(&e))?.into_data() {
+                Ok(d) => {
+                    if read.len() + d.len() > max {
+                        return Err(("failed", "error", format!("the answer is over {max} bytes")));
+                    }
+                    read.extend_from_slice(&d);
+                }
+                Err(other) => trailers = other.into_trailers().ok(),
+            }
+        }
+        Ok((parts, read, trailers))
+    };
+    let r = tokio::time::timeout_at(deadline, call).await;
+    conn.abort();
+    let (parts, read, trailers) = r.map_err(|_| late())??;
+    let http_status = parts.status.as_u16();
+    // Trailers, or the headers alone for a trailers-only answer (an error
+    // with no message).
+    let meta = trailers
+        .as_ref()
+        .filter(|t| t.contains_key("grpc-status"))
+        .unwrap_or(&parts.headers);
+    let text = |k: &str| meta.get(k).and_then(|v| v.to_str().ok());
+    let (grpc_status, grpc_message) = match text("grpc-status").map(str::parse::<u64>) {
+        Some(Ok(n)) => (n, text("grpc-message").map(unpercent).unwrap_or_default()),
+        _ if http_status != 200 => (
+            grpc_status_of_http(http_status),
+            format!("HTTP {http_status}"),
+        ),
+        _ => (2, "no grpc-status".into()),
+    };
+    let messages = if grpc_status == 0 {
+        grpc_messages(&read)?
+    } else {
+        Vec::new()
+    };
+    let mut d = Map::new();
+    d.insert("ok".into(), json!(grpc_status == 0));
+    d.insert("http_status".into(), json!(http_status));
+    d.insert("grpc_status".into(), json!(grpc_status));
+    d.insert("grpc_message".into(), json!(grpc_message));
+    d.insert("messages_b64".into(), Value::Array(messages));
     Ok(Some(d))
 }
 
@@ -921,13 +1099,15 @@ pub async fn request(cfg: &IpCfg, name: &str, p: &Value) -> Answer {
 async fn request_in(f: &Fence, name: &str, p: &Value) -> Answer {
     match name {
         "ip.http" => http(f, params(p)?).await,
+        "ip.grpc" => grpc(f, params(p)?).await,
         "ip.tcp" => tcp(f, params(p)?).await,
         "ip.udp" => udp(f, params(p)?).await,
         "ip.subnet.free" => subnet_free(f, params(p)?).await,
         _ => Err((
             "refused",
             "unknown",
-            "ip.http, ip.tcp, ip.udp, ip.subnet.free, ip.wifi.join or ip.wifi.leave".into(),
+            "ip.http, ip.grpc, ip.tcp, ip.udp, ip.subnet.free, ip.wifi.join or ip.wifi.leave"
+                .into(),
         )),
     }
 }
@@ -1858,5 +2038,184 @@ accessory = [{ address = "192.168.1.1", device = "eth1" }, { address = "10.40.0.
             .unwrap(),
             None
         );
+    }
+
+    // ── ip.grpc, against an in-process HTTP/2 server ──
+
+    type Respond = h2::server::SendResponse<bytes::Bytes>;
+
+    fn framed(m: &[u8]) -> Vec<u8> {
+        let mut f = vec![0];
+        f.extend((m.len() as u32).to_be_bytes());
+        f.extend(m);
+        f
+    }
+
+    fn grpc_headers(extra: &[(&'static str, &'static str)]) -> http::Response<()> {
+        let mut r = http::Response::builder()
+            .status(200)
+            .header("content-type", "application/grpc");
+        for (k, v) in extra {
+            r = r.header(*k, *v);
+        }
+        r.body(()).unwrap()
+    }
+
+    fn trailers(status: &'static str, message: Option<&'static str>) -> http::HeaderMap {
+        let mut t = http::HeaderMap::new();
+        t.insert("grpc-status", status.parse().unwrap());
+        if let Some(m) = message {
+            t.insert("grpc-message", m.parse().unwrap());
+        }
+        t
+    }
+
+    /// One call answered by `answer`; the task gives back the request's path,
+    /// content-type and te, and its body.
+    async fn h2_serve(
+        answer: impl FnOnce(Respond) + Send + 'static,
+    ) -> (
+        u16,
+        tokio::task::JoinHandle<(String, String, String, Vec<u8>)>,
+    ) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            let mut conn = h2::server::handshake(s).await.unwrap();
+            let (req, respond) = conn.accept().await.unwrap().unwrap();
+            // The connection has to be driven for the body to come in and
+            // the answer to go out.
+            tokio::spawn(async move { while conn.accept().await.is_some() {} });
+            let (parts, mut body) = req.into_parts();
+            let mut got = Vec::new();
+            while let Some(d) = body.data().await {
+                let d = d.unwrap();
+                body.flow_control().release_capacity(d.len()).unwrap();
+                got.extend_from_slice(&d);
+            }
+            answer(respond);
+            let h = |k: &str| {
+                parts
+                    .headers
+                    .get(k)
+                    .map(|v| v.to_str().unwrap().to_string())
+                    .unwrap_or_default()
+            };
+            (
+                parts.uri.path().to_string(),
+                h("content-type"),
+                h("te"),
+                got,
+            )
+        });
+        (port, t)
+    }
+
+    async fn grpc_call(port: u16, extra: Value) -> Answer {
+        let mut p = json!({"address": "127.0.0.1", "port": port,
+            "path": "/pkg.Device/Handle", "message_b64": enc(b"\x08\x01"), "timeout_ms": 3000});
+        p.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        request(&cfg(), "ip.grpc", &p).await
+    }
+
+    #[tokio::test]
+    async fn grpc_a_good_call() {
+        let (port, t) = h2_serve(|mut r| {
+            let mut s = r.send_response(grpc_headers(&[]), false).unwrap();
+            s.send_data(framed(b"answer").into(), false).unwrap();
+            s.send_trailers(trailers("0", None)).unwrap();
+        })
+        .await;
+        let d = grpc_call(port, json!({})).await.unwrap().unwrap();
+        assert_eq!(d["ok"], true);
+        assert_eq!(
+            (d["http_status"].as_u64(), d["grpc_status"].as_u64()),
+            (Some(200), Some(0))
+        );
+        assert_eq!(d["messages_b64"], json!([enc(b"answer")]));
+        let (path, ct, te, body) = t.await.unwrap();
+        assert_eq!(
+            (path.as_str(), ct.as_str(), te.as_str()),
+            ("/pkg.Device/Handle", "application/grpc", "trailers")
+        );
+        assert_eq!(body, framed(b"\x08\x01"));
+    }
+
+    #[tokio::test]
+    async fn grpc_a_non_zero_status() {
+        let (port, _t) = h2_serve(|mut r| {
+            let mut s = r.send_response(grpc_headers(&[]), false).unwrap();
+            s.send_trailers(trailers("12", Some("no%20such method %E2%9C%93")))
+                .unwrap();
+        })
+        .await;
+        let d = grpc_call(port, json!({})).await.unwrap().unwrap();
+        assert_eq!(d["ok"], false);
+        assert_eq!(d["grpc_status"], 12);
+        assert_eq!(d["grpc_message"], "no such method ✓");
+        assert_eq!(d["messages_b64"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn grpc_trailers_only() {
+        let (port, _t) = h2_serve(|mut r| {
+            r.send_response(
+                grpc_headers(&[("grpc-status", "7"), ("grpc-message", "denied")]),
+                true,
+            )
+            .unwrap();
+        })
+        .await;
+        let d = grpc_call(port, json!({})).await.unwrap().unwrap();
+        assert_eq!(
+            (d["ok"].as_bool(), d["grpc_status"].as_u64()),
+            (Some(false), Some(7))
+        );
+        assert_eq!(d["grpc_message"], "denied");
+    }
+
+    #[tokio::test]
+    async fn grpc_two_frames_across_data_frames() {
+        let (port, _t) = h2_serve(|mut r| {
+            let mut s = r.send_response(grpc_headers(&[]), false).unwrap();
+            let mut all = framed(b"one");
+            all.extend(framed(b"second"));
+            let (a, b) = all.split_at(10); // the second frame starts in the first DATA
+            s.send_data(a.to_vec().into(), false).unwrap();
+            s.send_data(b.to_vec().into(), false).unwrap();
+            s.send_trailers(trailers("0", None)).unwrap();
+        })
+        .await;
+        let d = grpc_call(port, json!({})).await.unwrap().unwrap();
+        assert_eq!(d["messages_b64"], json!([enc(b"one"), enc(b"second")]));
+    }
+
+    #[tokio::test]
+    async fn grpc_an_answer_over_its_limit_fails() {
+        let (port, _t) = h2_serve(|mut r| {
+            let mut s = r.send_response(grpc_headers(&[]), false).unwrap();
+            s.send_data(framed(&[7u8; 100]).into(), false).unwrap();
+            s.send_trailers(trailers("0", None)).unwrap();
+        })
+        .await;
+        let e = grpc_call(port, json!({"max_bytes": 10})).await.unwrap_err();
+        assert_eq!((e.0, e.1), ("failed", "error"));
+    }
+
+    #[tokio::test]
+    async fn grpc_refused_before_anything_is_sent() {
+        for p in [
+            json!({"address": "8.8.8.8", "port": 9200, "path": "/a.B/C", "message_b64": ""}),
+            json!({"address": "127.0.0.1", "port": 9200, "path": "/a.B", "message_b64": ""}),
+            json!({"address": "127.0.0.1", "port": 9200, "path": "/a.B/C/D", "message_b64": ""}),
+            json!({"address": "127.0.0.1", "port": 9200, "path": "/a.B/C", "message_b64": "!!"}),
+            json!({"address": "127.0.0.1", "port": 9200, "path": "/a.B/C", "message_b64": "", "via": "usb"}),
+        ] {
+            let e = request(&cfg(), "ip.grpc", &p).await.unwrap_err();
+            assert_eq!((e.0, e.1), ("refused", "invalid"), "{p}");
+        }
     }
 }

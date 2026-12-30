@@ -18,9 +18,9 @@ modbus = ["dep:tokio-modbus", "dep:tokio-serial"]
 # Bluetooth LE (`pulzr-edge ble`); little-endian machines only (bt-hci).
 ble = ["dep:bluetooth-adv", "dep:bluetooth-host", "dep:ciborium", "dep:sha2", "dep:ring"]
 # Requests to devices on the LAN for their codecs (`pulzr-edge ip`):
-# ip.http, ip.tcp and ip.udp; and SMP to an accessory's USB serial port
+# ip.http, ip.grpc, ip.tcp and ip.udp; and SMP to an accessory's USB serial port
 # (usb.smp.*), found from sysfs as pulzr-probe finds radios.
-ip = ["dep:reqwest", "dep:libc", "dep:tokio-serial", "dep:ciborium", "dep:sha2", "dep:pulzr-probe"]
+ip = ["dep:reqwest", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:bytes", "dep:libc", "dep:tokio-serial", "dep:ciborium", "dep:sha2", "dep:pulzr-probe"]
 # The Modbus TCP device simulator (`pulzr-edge-sim`, the `sim` module).
 sim = ["modbus", "tokio-modbus/tcp-server"]
 # Zigbee coordinators as a radio module (`pulzr-edge radio serve`), on
@@ -86,6 +86,12 @@ matter-controller = { git = "https://github.com/pulzar-net/matter-bridge", rev =
 matter-model = { git = "https://github.com/pulzar-net/matter-bridge", rev = "289246265195694e9559722f1067fb5f71bde680", optional = true }
 base64 = "0.22"
 reqwest = { version = "0.13", default-features = false, optional = true }
+# ip.grpc: one unary call over h2c. reqwest already brings hyper; its HTTP/2
+# client is what reads a call's trailers (grpc-status), which reqwest does not.
+hyper = { version = "1", default-features = false, features = ["client", "http2"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+http-body-util = { version = "0.1", optional = true }
+bytes = { version = "1", optional = true }
 hex = "0.4"
 sha2 = { version = "0.11", optional = true }
 ciborium = { version = "0.2", optional = true }
@@ -109,3 +115,6 @@ tokio = { version = "1", features = ["process", "io-util", "rt-multi-thread", "m
 tokio-modbus = { version = "0.17", default-features = false, features = ["tcp", "rtu", "tcp-server"] }
 tempfile = "3"
 jsonschema = { version = "0.61", default-features = false }
+# ip.grpc's tests: an in-process HTTP/2 server.
+h2 = "0.4"
+http = "1"

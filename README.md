@@ -68,7 +68,7 @@ binary per module, small enough that a module fits on a 32 MB router.
 | Zigbee | `pulzr-edge-zigbee` (pulzr-zigbee) | a coordinator on an EmberZNet, Z-Stack or deCONZ dongle | `zigbee:<IEEE>` |
 | Z-Wave | `pulzr-edge-zwave` (pulzr-zwave) | a controller on a Serial API stick, S0, S2, SmartStart | `zwave:<home id>.<node>` |
 | Matter | `pulzr-edge-matter` (pulzr-matter) | the gateway as a controller in its organization's fabric | `matter:<fabric>.<node>` |
-| IP requests | `pulzr-edge ip` | HTTP, TCP and UDP to LAN devices, made for their codecs | `ext:<id>` |
+| IP requests | `pulzr-edge ip` | HTTP, gRPC, TCP and UDP to LAN devices, made for their codecs | `ext:<id>` |
 
 Every binary is pulzr-edge built with one feature. `cargo build` with the
 defaults builds them all into one, for development and the tests.
@@ -345,7 +345,7 @@ scripted beacon, `tests/bumble/beacon.py`) in CI.
 ## IP requests (`pulzr-edge ip`)
 
 Requests to devices on the gateway's LAN, made for their device type's codec
-([IP devices](https://app.pulzr.net/docs/ip-devices)): `ip.http`, `ip.tcp` and `ip.udp` for
+([IP devices](https://app.pulzr.net/docs/ip-devices)): `ip.http`, `ip.grpc`, `ip.tcp` and `ip.udp` for
 an `ext:` key, in order per device, `ip.wifi.join` and `ip.wifi.leave` for
 an accessory reached over its own Wi-Fi, and `ip.subnet.free`, which an
 accessory's codec moves the accessory's own LAN by. It answers the
@@ -380,7 +380,7 @@ most 127 bytes, CRC-16/XMODEM, 256-byte chunks.
 ```toml
 [ip]
 lan = ["192.168.8.1/24", "10.0.0.2/24"]   # the gateway's addresses on the LAN, with their prefixes
-accessory = [{ address = "192.168.1.1", device = "eth1" }]  # a USB Ethernet uplink's router, and its interface
+accessory = [{ address = "192.168.1.1", device = "eth1" }]  # an accessory's own address, and the interface it is out of
 wifi_join = "/usr/libexec/pulzr/wifi-join" # joins a network for a round; key on stdin
 ```
 
@@ -389,6 +389,7 @@ wifi_join = "/usr/libexec/pulzr/wifi-join" # joins a network for a round; key on
 | Where | Only an address on one of `lan`'s subnets, never the gateway's own, the network or the broadcast address; an address in `accessory`, out of its `device` only (a stick's LAN out of the box is often the site's own, 192.168.1.0/24); or, while joined, a device on the joined network. The address is the platform's (the device's record), never the codec's |
 | Joins | `wifi_join start` reads `{ssid, key, hidden, security, window_s}` on stdin and prints `{iface, address}`; `wifi_join stop` leaves. The program owns the window: it leaves when it ends whatever this process does. `via: "wifi"` binds a request to the joined interface |
 | HTTP | No redirects, no proxy; `ip.http` answers `status`, `headers` and `body` (or `body_b64`) |
+| gRPC | `ip.grpc` `{address, port, path: "/pkg.Service/Method", message_b64, timeout_ms?, max_bytes?, via?, label?}` is one unary call over h2c (HTTP/2 with prior knowledge, no TLS, no compression). `message_b64` is the request message as the codec encoded it; this adds the 5-byte frame. It answers `{ok, http_status, grpc_status, grpc_message, messages_b64}`: each response message with its frame taken off, the status from the trailers or, for a trailers-only answer, the headers (with none, gRPC's HTTP mapping: a 200 is 2, UNKNOWN), `grpc_message` percent-decoded, and `ok` only when `grpc_status` is 0. A non-zero status is an answer, not a failure |
 | Size | A body or a read at most 48 KiB; over it is `failed error` |
 | Time | `timeout_ms` at most 30 s; no answer in time is `failed undeliverable` |
 | Log | The key and the request's name, never its params or answer: a device's login rides in them |

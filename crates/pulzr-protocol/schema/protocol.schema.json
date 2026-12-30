@@ -397,6 +397,22 @@
       "not": { "required": ["body", "body_b64"] },
       "additionalProperties": false
     },
+    "ipGrpc": {
+      "type": "object",
+      "description": "One unary gRPC call over h2c (HTTP/2 without TLS), to the same addresses as ip.http. message_b64 is the request message, unframed; the answer is {ok, http_status, grpc_status, grpc_message, messages_b64}, each response message with its 5-byte frame taken off, and ok only when grpc_status is 0",
+      "required": ["address", "port", "path", "message_b64"],
+      "properties": {
+        "address": { "$ref": "#/$defs/ipAddress" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "path": { "type": "string", "pattern": "^/[A-Za-z0-9._]+/[A-Za-z0-9._]+$", "maxLength": 256 },
+        "message_b64": { "type": "string", "contentEncoding": "base64", "maxLength": 87384 },
+        "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 30000 },
+        "max_bytes": { "type": "integer", "minimum": 1, "maximum": 49152 },
+        "label": { "type": "string", "maxLength": 96 },
+        "via": { "enum": ["wifi"], "description": "As ip.http's" }
+      },
+      "additionalProperties": false
+    },
     "ipTcp": {
       "type": "object",
       "required": ["address", "port"],
@@ -543,6 +559,7 @@
         { "if": { "properties": { "name": { "const": "zigbee.wait" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeWait" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "zigbee.ota" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/zigbeeOta" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "ip.http" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/ipHttp" } }, "required": ["params"] } },
+        { "if": { "properties": { "name": { "const": "ip.grpc" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/ipGrpc" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "ip.tcp" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/ipTcp" } }, "required": ["params"] } },
         { "if": { "properties": { "name": { "const": "ip.udp" } } }, "then": { "properties": { "params": { "$ref": "#/$defs/ipUdp" } }, "required": ["params"] } }
       ],
